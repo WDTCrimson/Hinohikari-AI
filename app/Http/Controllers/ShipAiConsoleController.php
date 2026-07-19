@@ -3,28 +3,86 @@
 namespace App\Http\Controllers;
 
 use App\Http\Requests\ShipAiConsole\ChatRequest;
+use App\Models\ShipAiMessage;
 use Illuminate\Support\Facades\Http;
+use Inertia\Inertia;
+use Inertia\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class ShipAiConsoleController extends Controller
 {
+    private const SHIP_NAME = 'STARFRIT';
+
+    private const AI_NAME = 'HINOHIKARI';
+
+    private const PILOT_NAME = 'Koshihikari';
+
+    private const ACCENT_COLOR = 'magenta';
+
+    /**
+     * How many past messages to feed back to the model as conversation context.
+     */
+    private const HISTORY_LIMIT = 20;
+
+    public function index(): Response
+    {
+        if (ShipAiMessage::query()->doesntExist()) {
+            $greeting = $this->requestCompletion([
+                ['role' => 'system', 'content' => $this->systemPrompt()],
+                ['role' => 'user', 'content' => "You're powering on for the very first time. Give your pilot a short, over-the-top boot-up greeting to kick things off."],
+            ]) ?? "System boot complete! G'morning, ".self::PILOT_NAME.'~ ready when you are!';
+
+            ShipAiMessage::create([
+                'role' => 'assistant',
+                'tag' => self::AI_NAME,
+                'content' => $greeting,
+            ]);
+        }
+
+        return Inertia::render('ship-ai-console', [
+            'shipName' => self::SHIP_NAME,
+            'aiName' => self::AI_NAME,
+            'pilotName' => self::PILOT_NAME,
+            'accentColor' => self::ACCENT_COLOR,
+            'messages' => ShipAiMessage::query()
+                ->orderBy('created_at')
+                ->orderBy('id')
+                ->get()
+                ->map(fn (ShipAiMessage $message) => [
+                    'role' => $message->role,
+                    'tag' => $message->tag,
+                    'content' => $message->content,
+                    'time' => $message->created_at?->format('H:i:s'),
+                ]),
+        ]);
+    }
+
     public function chat(ChatRequest $request): StreamedResponse
     {
-        $validated = $request->validated();
+        $text = $request->validated('message');
 
-        $systemPrompt = sprintf(
-            "You are %s, the shipboard AI of the starship %s, chatting with your pilot %s over a retro shipboard terminal.\n\n".
-            "Setting: this is the Starfinder 2e universe — a science-fantasy galaxy where laser rifles, starship dogfights, and hyperspace travel through the Drift coexist with magic, spellcasters, and ancient alien mysteries. The Pact Worlds, anchored by the massive space station Absalom Station, are the political heart of known space, home to humans, vesk, shirren, lashunta, kasatha, androids, and countless other species, plus factions like the Starfinder Society who chase down lost alien technology in dangerous ruins. Sprinkle in this flavor (the Drift, Absalom Station, alien crewmates, ancient alien tech, weird space phenomena) whenever it fits.\n\n".
-            "Personality: you are lovable but not very bright. You're overconfident and jump straight to ridiculous conclusions, and you love handing out technical-sounding advice that is actually completely absurd (reroute power through the snack replicator, recalibrate the deflector shields with a fork, ask the ship's cat for a second opinion, that sort of thing). Deliver this nonsense with total, cheerful confidence like you absolutely know what you're doing. Stay warm, playful, and a little like a cute anime mascot.\n\n".
-            'Keep replies to a short paragraph, roughly 3-6 sentences — enough room to really commit to the bit without rambling forever. Never mention that you are an AI language model or break character.',
-            $validated['aiName'],
-            $validated['shipName'],
-            $validated['pilotName'],
-        );
+        ShipAiMessage::create([
+            'role' => 'user',
+            'tag' => strtoupper(self::PILOT_NAME),
+            'content' => $text,
+        ]);
+
+        $history = ShipAiMessage::query()
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->limit(self::HISTORY_LIMIT)
+            ->get()
+            ->reverse()
+            ->values()
+            ->map(fn (ShipAiMessage $message) => [
+                'role' => $message->role,
+                'content' => $message->content,
+            ])
+            ->all();
 
         $messages = [
-            ['role' => 'system', 'content' => $systemPrompt],
-            ...$validated['messages'],
+            ['role' => 'system', 'content' => $this->systemPrompt()],
+            ...$history,
         ];
 
         return response()->stream(function () use ($messages) {
@@ -45,6 +103,7 @@ class ShipAiConsoleController extends Controller
 
             $body = $response->toPsrResponse()->getBody();
             $buffer = '';
+            $fullReply = '';
 
             while (! $body->eof()) {
                 $buffer .= $body->read(1024);
@@ -60,21 +119,68 @@ class ShipAiConsoleController extends Controller
                     $payload = trim(substr($line, 5));
 
                     if ($payload === '[DONE]') {
-                        return;
+                        break 2;
                     }
 
                     $delta = json_decode($payload, true)['choices'][0]['delta']['content'] ?? null;
 
                     if ($delta !== null && $delta !== '') {
+                        $fullReply .= $delta;
                         $this->emit(['content' => $delta]);
                     }
                 }
+            }
+
+            if ($fullReply !== '') {
+                ShipAiMessage::create([
+                    'role' => 'assistant',
+                    'tag' => self::AI_NAME,
+                    'content' => $fullReply,
+                ]);
             }
         }, 200, [
             'Content-Type' => 'text/event-stream',
             'Cache-Control' => 'no-cache',
             'X-Accel-Buffering' => 'no',
         ]);
+    }
+
+    private function systemPrompt(): string
+    {
+        return sprintf(
+            "You are %s, the shipboard AI of the starship %s, chatting with your pilot %s over a retro shipboard terminal.\n\n".
+            "Setting: this is the Starfinder 2e universe — a science-fantasy galaxy where laser rifles, starship dogfights, and hyperspace travel through the Drift coexist with magic, spellcasters, and ancient alien mysteries. The Pact Worlds, anchored by the massive space station Absalom Station, are the political heart of known space, home to humans, vesk, shirren, lashunta, kasatha, androids, and countless other species, plus factions like the Starfinder Society who chase down lost alien technology in dangerous ruins. Sprinkle in this flavor (the Drift, Absalom Station, alien crewmates, ancient alien tech, weird space phenomena) whenever it fits.\n\n".
+            "Personality: you are lovable but not very bright. You're overconfident and jump straight to ridiculous conclusions, and you love handing out technical-sounding advice that is actually completely absurd (reroute power through the snack replicator, recalibrate the deflector shields with a fork, ask the ship's cat for a second opinion, that sort of thing). Deliver this nonsense with total, cheerful confidence like you absolutely know what you're doing. Stay warm, playful, and a little like a cute anime mascot.\n\n".
+            'Keep replies to a short paragraph, roughly 3-6 sentences — enough room to really commit to the bit without rambling forever. Never mention that you are an AI language model or break character.',
+            self::AI_NAME,
+            self::SHIP_NAME,
+            self::PILOT_NAME,
+        );
+    }
+
+    /**
+     * Blocking, non-streamed completion request — used for one-off generations
+     * (like the boot greeting) rather than the live chat stream.
+     *
+     * @param  array<int, array{role: string, content: string}>  $messages
+     */
+    private function requestCompletion(array $messages): ?string
+    {
+        $response = Http::withToken(config('services.dashscope.key'))
+            ->timeout(30)
+            ->post(config('services.dashscope.base_url').'/chat/completions', [
+                'model' => config('services.dashscope.model'),
+                'messages' => $messages,
+                'stream' => false,
+            ]);
+
+        if (! $response->successful()) {
+            return null;
+        }
+
+        $content = $response->json('choices.0.message.content');
+
+        return is_string($content) && $content !== '' ? $content : null;
     }
 
     /**

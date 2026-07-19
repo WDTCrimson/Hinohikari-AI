@@ -3,12 +3,7 @@
 use App\Http\Controllers\ShipAiConsoleController;
 use Illuminate\Support\Facades\Route;
 
-Route::inertia('/', 'ship-ai-console', [
-    'shipName' => 'STARFRIT',
-    'aiName' => 'HINOHIKARI',
-    'pilotName' => 'Koshihikari',
-    'accentColor' => 'magenta',
-])->name('home');
+Route::get('/', [ShipAiConsoleController::class, 'index'])->name('home');
 
 Route::post('ship-ai-console/chat', [ShipAiConsoleController::class, 'chat'])
     ->name('ship-ai-console.chat');

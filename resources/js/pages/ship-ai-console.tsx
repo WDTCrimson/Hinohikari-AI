@@ -4,11 +4,19 @@ import type { FormEvent } from 'react';
 
 type AccentColor = 'cyan' | 'magenta' | 'green';
 
+interface InitialMessage {
+    role: 'user' | 'assistant';
+    tag: string;
+    content: string;
+    time: string;
+}
+
 interface ShipAiConsoleProps {
     shipName?: string;
     aiName?: string;
     pilotName?: string;
     accentColor?: AccentColor;
+    messages?: InitialMessage[];
 }
 
 interface ConsoleMessage {
@@ -26,6 +34,12 @@ const PALETTE: Record<AccentColor, { hex: string; hex2: string }> = {
     magenta: { hex: '#ff4d9e', hex2: '#4de3ff' },
     green: { hex: '#39ff8a', hex2: '#ff4d9e' },
 };
+
+function messageColor(role: 'user' | 'assistant') {
+    return role === 'assistant'
+        ? { color: 'var(--accent)', glow: 'var(--glow)' }
+        : { color: 'var(--accent2)', glow: 'var(--accent2)' };
+}
 
 function timeNow() {
     const d = new Date();
@@ -46,19 +60,19 @@ export default function ShipAiConsole({
     aiName = 'HINOHIKARI',
     pilotName = 'Koshihikari',
     accentColor = 'magenta',
+    messages: initialMessages = [],
 }: ShipAiConsoleProps) {
     const palette = PALETTE[accentColor] ?? PALETTE.magenta;
 
-    const [messages, setMessages] = useState<ConsoleMessage[]>([
-        {
-            tag: aiName,
-            role: 'assistant',
-            color: 'var(--accent)',
-            glow: 'var(--glow)',
-            time: '14:02:11',
-            text: `System boot complete! G'morning, ${pilotName}~ ready when you are!`,
-        },
-    ]);
+    const [messages, setMessages] = useState<ConsoleMessage[]>(() =>
+        initialMessages.map((m) => ({
+            tag: m.tag,
+            role: m.role,
+            ...messageColor(m.role),
+            time: m.time,
+            text: m.content,
+        })),
+    );
     const [draft, setDraft] = useState('');
     const [aiTyping, setAiTyping] = useState(false);
     const [speaking, setSpeaking] = useState(false);
@@ -111,15 +125,12 @@ export default function ShipAiConsole({
         const userMsg: ConsoleMessage = {
             tag: pilotName.toUpperCase(),
             role: 'user',
-            color: 'var(--accent2)',
-            glow: 'var(--accent2)',
+            ...messageColor('user'),
             time: timeNow(),
             text,
         };
 
-        const history = [...messages, userMsg];
-
-        setMessages(history);
+        setMessages((prev) => [...prev, userMsg]);
         setDraft('');
         setAiTyping(true);
         scrollDown();
@@ -137,15 +148,7 @@ export default function ShipAiConsole({
                     Accept: 'text/event-stream',
                     'X-XSRF-TOKEN': getCsrfToken(),
                 },
-                body: JSON.stringify({
-                    shipName,
-                    aiName,
-                    pilotName,
-                    messages: history.map((m) => ({
-                        role: m.role,
-                        content: m.text,
-                    })),
-                }),
+                body: JSON.stringify({ message: text }),
             });
 
             if (!response.ok || !response.body) {
@@ -212,8 +215,7 @@ export default function ShipAiConsole({
                             {
                                 tag: aiName,
                                 role: 'assistant',
-                                color: 'var(--accent)',
-                                glow: 'var(--glow)',
+                                ...messageColor('assistant'),
                                 time: timeNow(),
                                 text: '',
                             },
