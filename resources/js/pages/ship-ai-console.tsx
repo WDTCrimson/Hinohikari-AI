@@ -2,8 +2,6 @@ import { Head } from '@inertiajs/react';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 
-type AccentColor = 'cyan' | 'magenta' | 'green';
-
 interface InitialMessage {
     role: 'user' | 'assistant';
     tag: string;
@@ -15,7 +13,6 @@ interface ShipAiConsoleProps {
     shipName?: string;
     aiName?: string;
     pilotName?: string;
-    accentColor?: AccentColor;
     messages?: InitialMessage[];
 }
 
@@ -29,11 +26,7 @@ interface ConsoleMessage {
     isError?: boolean;
 }
 
-const PALETTE: Record<AccentColor, { hex: string; hex2: string }> = {
-    cyan: { hex: '#4de3ff', hex2: '#ff6fc4' },
-    magenta: { hex: '#ff4d9e', hex2: '#4de3ff' },
-    green: { hex: '#39ff8a', hex2: '#ff4d9e' },
-};
+const PALETTE = { hex: '#ff4d9e', hex2: '#4de3ff' };
 
 function messageColor(role: 'user' | 'assistant') {
     return role === 'assistant'
@@ -59,10 +52,9 @@ export default function ShipAiConsole({
     shipName = 'STARFRIT',
     aiName = 'HINOHIKARI',
     pilotName = 'Koshihikari',
-    accentColor = 'magenta',
     messages: initialMessages = [],
 }: ShipAiConsoleProps) {
-    const palette = PALETTE[accentColor] ?? PALETTE.magenta;
+    const palette = PALETTE;
 
     const [messages, setMessages] = useState<ConsoleMessage[]>(() =>
         initialMessages.map((m) => ({
