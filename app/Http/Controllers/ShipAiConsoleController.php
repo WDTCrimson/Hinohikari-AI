@@ -4,6 +4,8 @@ namespace App\Http\Controllers;
 
 use App\Http\Requests\ShipAiConsole\ChatRequest;
 use App\Models\PilotProfile;
+use App\Models\ShipAiInventoryItem;
+use App\Models\ShipAiMemory;
 use App\Models\ShipAiMessage;
 use App\Models\User;
 use Illuminate\Support\Facades\Auth;
@@ -22,6 +24,11 @@ class ShipAiConsoleController extends Controller
      * How many past messages to feed back to the model as conversation context.
      */
     private const HISTORY_LIMIT = 20;
+
+    /**
+     * How many long-term memories to inject into the system prompt.
+     */
+    private const MEMORY_LIMIT = 50;
 
     public function index(): Response
     {
@@ -59,6 +66,7 @@ class ShipAiConsoleController extends Controller
                     'content' => $message->content,
                     'time' => $message->created_at?->format('H:i:s'),
                 ]),
+            'inventory' => $this->inventoryPayload($user),
         ]);
     }
 
@@ -96,7 +104,7 @@ class ShipAiConsoleController extends Controller
             ...$history,
         ];
 
-        return response()->stream(function () use ($messages, $user) {
+        return response()->stream(function () use ($messages, $user, $text) {
             $response = Http::withToken(config('services.dashscope.key'))
                 ->withOptions(['stream' => true])
                 ->timeout(60)
@@ -149,6 +157,9 @@ class ShipAiConsoleController extends Controller
                     'tag' => self::AI_NAME,
                     'content' => $fullReply,
                 ]);
+
+                $this->extractAndApply($user, $text, $fullReply);
+                $this->emit(['inventory' => $this->inventoryPayload($user)]);
             }
         }, 200, [
             'Content-Type' => 'text/event-stream',
@@ -181,7 +192,35 @@ class ShipAiConsoleController extends Controller
             $identification .= " {$profile->notes}";
         }
 
-        return $prompt."\n\n".$identification;
+        $prompt .= "\n\n".$identification;
+
+        $memories = ShipAiMemory::query()
+            ->where('user_id', $user->id)
+            ->orderByDesc('id')
+            ->limit(self::MEMORY_LIMIT)
+            ->pluck('content')
+            ->reverse();
+
+        if ($memories->isNotEmpty()) {
+            $prompt .= "\n\nLong-term memory (things you remember from past conversations — treat them as things you personally recall):\n"
+                .$memories->map(fn (string $content) => "- {$content}")->implode("\n");
+        }
+
+        $items = ShipAiInventoryItem::query()
+            ->where('user_id', $user->id)
+            ->orderBy('name')
+            ->get();
+
+        $prompt .= "\n\nParty inventory (you are the ship's quartermaster — you know this list by heart and keep it current when the crew gains, spends, or loses gear):";
+
+        if ($items->isEmpty()) {
+            $prompt .= ' empty.';
+        } else {
+            $prompt .= "\n".$items->map(fn (ShipAiInventoryItem $item) => "- {$item->quantity}x {$item->name}"
+                .($item->notes !== null && $item->notes !== '' ? " ({$item->notes})" : ''))->implode("\n");
+        }
+
+        return $prompt;
     }
 
     /**
@@ -207,6 +246,149 @@ class ShipAiConsoleController extends Controller
         $content = $response->json('choices.0.message.content');
 
         return is_string($content) && $content !== '' ? $content : null;
+    }
+
+    /**
+     * Post-reply archivist pass: pull durable memories and inventory changes
+     * out of the latest exchange and persist them. Runs after the reply has
+     * been streamed, and never lets a failure interrupt the chat.
+     */
+    private function extractAndApply(User $user, string $userText, string $reply): void
+    {
+        $existingMemories = ShipAiMemory::query()
+            ->where('user_id', $user->id)
+            ->pluck('content')
+            ->all();
+
+        $inventory = $this->inventoryPayload($user);
+
+        $system = 'You are the archivist subroutine of a starship computer in a Starfinder 2e campaign. '
+            ."Given the latest exchange between the pilot and the ship AI, the AI's existing long-term memories, and the current party inventory, decide what should be remembered and how the inventory changed.\n"
+            ."Reply with ONLY a JSON object, no prose, no code fences:\n"
+            .'{"memories": ["..."], "inventory_ops": [{"action": "add|update|remove", "name": "item name", "quantity": 1, "notes": "optional"}]}'."\n"
+            ."Rules:\n"
+            ."- memories: durable facts worth keeping long-term (names, decisions, events, preferences, plot threads). Skip small talk. Do not repeat existing memories. At most 3 per exchange. Empty array when nothing is worth keeping.\n"
+            ."- inventory_ops: 'add' creates an item or increases its quantity, 'update' sets quantity/notes exactly, 'remove' deletes the item. Only emit ops when the exchange actually mentions gear being gained, spent, lost, or moved. Empty array otherwise.";
+
+        $payload = "Existing memories:\n".($existingMemories === [] ? '(none)' : '- '.implode("\n- ", $existingMemories))
+            ."\n\nCurrent inventory:\n".($inventory === []
+                ? '(empty)'
+                : '- '.implode("\n- ", array_map(
+                    fn (array $item) => "{$item['quantity']}x {$item['name']}".($item['notes'] !== null ? " ({$item['notes']})" : ''),
+                    $inventory,
+                )))
+            ."\n\nPilot said: \"{$userText}\"\nShip AI replied: \"{$reply}\"";
+
+        $content = $this->requestCompletion([
+            ['role' => 'system', 'content' => $system],
+            ['role' => 'user', 'content' => $payload],
+        ]);
+
+        if ($content === null) {
+            return;
+        }
+
+        $data = $this->parseExtraction($content);
+
+        if ($data === null) {
+            return;
+        }
+
+        $memories = $data['memories'] ?? [];
+
+        if (is_array($memories)) {
+            foreach (array_slice($memories, 0, 3) as $memory) {
+                if (! is_string($memory) || trim($memory) === '') {
+                    continue;
+                }
+
+                $memory = mb_substr(trim($memory), 0, 500);
+
+                if (in_array($memory, $existingMemories, true)) {
+                    continue;
+                }
+
+                ShipAiMemory::create(['user_id' => $user->id, 'content' => $memory]);
+            }
+        }
+
+        $ops = $data['inventory_ops'] ?? [];
+
+        if (is_array($ops)) {
+            foreach ($ops as $op) {
+                if (is_array($op)) {
+                    $this->applyInventoryOp($user, $op);
+                }
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $op
+     */
+    private function applyInventoryOp(User $user, array $op): void
+    {
+        $action = $op['action'] ?? null;
+        $name = $op['name'] ?? null;
+
+        if (! is_string($action) || ! is_string($name) || trim($name) === '') {
+            return;
+        }
+
+        $name = mb_substr(trim($name), 0, 255);
+        $quantity = isset($op['quantity']) && is_numeric($op['quantity']) ? max(1, (int) $op['quantity']) : 1;
+        $notes = isset($op['notes']) && is_string($op['notes']) && trim($op['notes']) !== ''
+            ? mb_substr(trim($op['notes']), 0, 255)
+            : null;
+
+        $item = ShipAiInventoryItem::query()
+            ->where('user_id', $user->id)
+            ->whereRaw('lower(name) = ?', [mb_strtolower($name)])
+            ->first();
+
+        match ($action) {
+            'add' => $item instanceof ShipAiInventoryItem
+                ? $item->update(['quantity' => $item->quantity + $quantity, 'notes' => $notes ?? $item->notes])
+                : ShipAiInventoryItem::create(['user_id' => $user->id, 'name' => $name, 'quantity' => $quantity, 'notes' => $notes]),
+            'update' => $item instanceof ShipAiInventoryItem
+                ? $item->update(['quantity' => $quantity, 'notes' => $notes ?? $item->notes])
+                : ShipAiInventoryItem::create(['user_id' => $user->id, 'name' => $name, 'quantity' => $quantity, 'notes' => $notes]),
+            'remove' => $item?->delete(),
+            default => null,
+        };
+    }
+
+    /**
+     * Leniently pull the first JSON object out of the archivist's reply.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function parseExtraction(string $content): ?array
+    {
+        if (preg_match('/\{.*\}/s', $content, $matches) !== 1) {
+            return null;
+        }
+
+        $data = json_decode($matches[0], true);
+
+        return is_array($data) ? $data : null;
+    }
+
+    /**
+     * @return array<int, array{name: string, quantity: int, notes: string|null}>
+     */
+    private function inventoryPayload(User $user): array
+    {
+        return ShipAiInventoryItem::query()
+            ->where('user_id', $user->id)
+            ->orderBy('name')
+            ->get()
+            ->map(fn (ShipAiInventoryItem $item) => [
+                'name' => $item->name,
+                'quantity' => $item->quantity,
+                'notes' => $item->notes,
+            ])
+            ->all();
     }
 
     /**

@@ -9,11 +9,18 @@ interface InitialMessage {
     time: string;
 }
 
+interface InventoryItem {
+    name: string;
+    quantity: number;
+    notes: string | null;
+}
+
 interface ShipAiConsoleProps {
     shipName?: string;
     aiName?: string;
     pilotName?: string;
     messages?: InitialMessage[];
+    inventory?: InventoryItem[];
 }
 
 interface ConsoleMessage {
@@ -53,6 +60,7 @@ export default function ShipAiConsole({
     aiName = 'HINOHIKARI',
     pilotName = 'Koshihikari',
     messages: initialMessages = [],
+    inventory: initialInventory = [],
 }: ShipAiConsoleProps) {
     const palette = PALETTE;
 
@@ -65,6 +73,8 @@ export default function ShipAiConsole({
             text: m.content,
         })),
     );
+    const [inventory, setInventory] =
+        useState<InventoryItem[]>(initialInventory);
     const [draft, setDraft] = useState('');
     const [aiTyping, setAiTyping] = useState(false);
     const [speaking, setSpeaking] = useState(false);
@@ -186,7 +196,14 @@ export default function ShipAiConsole({
                     const parsed = JSON.parse(payload) as {
                         content?: string;
                         error?: string;
+                        inventory?: InventoryItem[];
                     };
+
+                    if (Array.isArray(parsed.inventory)) {
+                        setInventory(parsed.inventory);
+
+                        continue;
+                    }
 
                     if (parsed.error) {
                         showError(parsed.error);
@@ -439,6 +456,49 @@ export default function ShipAiConsole({
                                             Vast-9 Drift
                                         </span>
                                     </div>
+                                </div>
+
+                                <div
+                                    className="mt-2 flex min-h-0 w-full flex-1 flex-col overflow-y-auto pt-2.5 text-[16px] leading-[1.6]"
+                                    style={{
+                                        borderTop:
+                                            '1px dashed rgba(255,255,255,0.15)',
+                                        color: '#7a7196',
+                                    }}
+                                >
+                                    <div style={{ letterSpacing: 1.5 }}>
+                                        INVENTORY
+                                    </div>
+                                    {inventory.length === 0 ? (
+                                        <div style={{ color: '#5c5480' }}>
+                                            CARGO EMPTY
+                                        </div>
+                                    ) : (
+                                        inventory.map((item) => (
+                                            <div key={item.name}>
+                                                <span
+                                                    style={{ color: '#8ef7b0' }}
+                                                >
+                                                    {item.quantity}x
+                                                </span>{' '}
+                                                <span
+                                                    style={{ color: '#e8e6ff' }}
+                                                >
+                                                    {item.name}
+                                                </span>
+                                                {item.notes && (
+                                                    <div
+                                                        style={{
+                                                            color: '#5c5480',
+                                                            fontSize: 14,
+                                                        }}
+                                                    >
+                                                        {item.notes}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        ))
+                                    )}
                                 </div>
                             </div>
 
