@@ -80,6 +80,7 @@ export default function ShipAiConsole({
     const voiceAbortRef = useRef<AbortController | null>(null);
     const audioRef = useRef<HTMLAudioElement | null>(null);
     const audioUrlRef = useRef<string | null>(null);
+    const queuedSpeechRef = useRef<string[]>([]);
 
     const scrollDown = () => {
         requestAnimationFrame(() => {
@@ -101,7 +102,11 @@ export default function ShipAiConsole({
         }
     };
 
-    const stopVoice = () => {
+    const stopVoice = (clearQueue = true) => {
+        if (clearQueue) {
+            queuedSpeechRef.current = [];
+        }
+
         voiceAbortRef.current?.abort();
         voiceAbortRef.current = null;
         releaseAudio();
@@ -119,12 +124,22 @@ export default function ShipAiConsole({
         };
     }, [voiceAvailable]);
 
-    const speak = async (text: string) => {
+    const speak = async (text: string, interrupt = true) => {
         if (!voiceAvailable || text.trim() === '') {
             return;
         }
 
-        stopVoice();
+        if (
+            !interrupt &&
+            (voiceAbortRef.current !== null || audioRef.current !== null)
+        ) {
+            queuedSpeechRef.current.push(text);
+            setVoiceStatus('NEXT TRANSMISSION QUEUED');
+
+            return;
+        }
+
+        stopVoice(interrupt);
         setVoiceLoading(true);
         setVoiceStatus('SYNTHESIZING VOICE…');
         const controller = new AbortController();
@@ -166,7 +181,14 @@ export default function ShipAiConsole({
 
                 releaseAudio();
                 setSpeaking(false);
-                setVoiceStatus('VOICE CHANNEL READY');
+                const queuedText = queuedSpeechRef.current.shift();
+
+                if (queuedText) {
+                    setVoiceStatus('SYNTHESIZING NEXT TRANSMISSION…');
+                    void speak(queuedText, false);
+                } else {
+                    setVoiceStatus('VOICE CHANNEL READY');
+                }
             };
             audio.onerror = () => {
                 if (audioRef.current !== audio) {
@@ -359,7 +381,7 @@ export default function ShipAiConsole({
             if (!replyStarted) {
                 showError('Ship AI stayed silent — no reply came through.');
             } else if (voiceEnabled) {
-                void speak(replyText);
+                void speak(replyText, false);
             }
         } catch (error) {
             if ((error as Error).name !== 'AbortError') {

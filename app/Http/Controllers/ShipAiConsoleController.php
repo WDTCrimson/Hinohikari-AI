@@ -50,10 +50,7 @@ class ShipAiConsoleController extends Controller
         'sarcastic',
         'sighs',
         'warmly',
-        'whispers',
     ];
-
-    private const ELEVENLABS_AUDIO_TAG_LIMIT = 3;
 
     public function index(): Response
     {
@@ -237,6 +234,9 @@ class ShipAiConsoleController extends Controller
             [
                 'text' => $voiceScript,
                 'model_id' => config('services.elevenlabs.model'),
+                'voice_settings' => [
+                    'speed' => $this->elevenLabsSpeed(),
+                ],
             ],
         );
 
@@ -264,26 +264,38 @@ class ShipAiConsoleController extends Controller
             return $cleanText;
         }
 
-        $allowedTags = collect(self::ELEVENLABS_AUDIO_TAGS)
-            ->map(fn (string $tag) => "[{$tag}]")
-            ->implode(', ');
+        $emotionTag = $this->selectVoiceEmotionTag($cleanText);
 
-        $directedScript = $this->requestCompletion([
+        return $emotionTag === null ? $cleanText : "[{$emotionTag}] {$cleanText}";
+    }
+
+    /**
+     * Let the LLM choose delivery without allowing it to rewrite, shorten, or
+     * add to the spoken dialogue itself.
+     */
+    private function selectVoiceEmotionTag(string $cleanText): ?string
+    {
+        $allowedTags = implode(', ', self::ELEVENLABS_AUDIO_TAGS);
+        $selection = $this->requestCompletion([
             [
                 'role' => 'system',
-                'content' => 'You are the private voice director for HINOHIKARI, a cheerful, overconfident anime-mascot starship AI. '
-                    .'Prepare dialogue for ElevenLabs Eleven v3. Add one to three inline vocal audio tags that fit the emotional delivery. '
-                    ."You may use ONLY these tags: {$allowedTags}. Do not add sound effects, visual actions, speaker labels, markdown, or new spoken words. "
-                    .'Keep every spoken word and its meaning unchanged. Return only the final tagged speech script, with no explanation or code fence.',
+                'content' => 'Choose one ElevenLabs Eleven v3 vocal emotion for HINOHIKARI, a cheerful anime-mascot starship AI. '
+                    ."Reply with exactly one word from this list and nothing else: {$allowedTags}.",
             ],
             ['role' => 'user', 'content' => $cleanText],
-        ]);
+        ], maxTokens: 8, temperature: 0.2);
 
-        if ($directedScript === null) {
-            return $cleanText;
+        if ($selection === null) {
+            return null;
         }
 
-        return $this->sanitizeVoiceScript($directedScript, $cleanText);
+        foreach (self::ELEVENLABS_AUDIO_TAGS as $tag) {
+            if (preg_match('/(?<![\p{L}\p{N}])'.preg_quote($tag, '/').'(?![\p{L}\p{N}])/iu', $selection) === 1) {
+                return $tag;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -304,7 +316,7 @@ class ShipAiConsoleController extends Controller
 
         $stageDirections = implode('|', array_map(
             fn (string $tag) => preg_quote($tag, '/'),
-            self::ELEVENLABS_AUDIO_TAGS,
+            [...self::ELEVENLABS_AUDIO_TAGS, 'clears throat', 'shouts', 'whispers'],
         ));
         $text = preg_replace("/\\[(?:{$stageDirections})\\]/iu", ' ', $text) ?? $text;
         $text = preg_replace('/\[([^\]\r\n]+)\]/u', '$1', $text) ?? $text;
@@ -330,37 +342,9 @@ class ShipAiConsoleController extends Controller
         return trim($text);
     }
 
-    /**
-     * Enforce the vocal tag allowlist and strip any formatting added by the
-     * voice-director model before the script reaches ElevenLabs.
-     */
-    private function sanitizeVoiceScript(string $script, string $fallback): string
+    private function elevenLabsSpeed(): float
     {
-        $script = preg_replace('/^```(?:text)?\s*|\s*```$/iu', '', trim($script)) ?? trim($script);
-        $tagTokens = [];
-        $tagCount = 0;
-
-        $script = preg_replace_callback('/\[([^\]\r\n]{1,40})\]/u', function (array $match) use (&$tagTokens, &$tagCount): string {
-            $tag = mb_strtolower(trim($match[1]));
-
-            if ($tagCount >= self::ELEVENLABS_AUDIO_TAG_LIMIT || ! in_array($tag, self::ELEVENLABS_AUDIO_TAGS, true)) {
-                return ' ';
-            }
-
-            $token = 'HINOAUDIOTAG'.count($tagTokens);
-            $tagTokens[$token] = "[{$tag}]";
-            $tagCount++;
-
-            return " {$token} ";
-        }, $script) ?? $script;
-
-        $script = $this->cleanVoiceText($script);
-        $script = strtr($script, $tagTokens);
-        $script = preg_replace('/[\t ]+/u', ' ', $script) ?? $script;
-        $script = trim(mb_substr($script, 0, 5000));
-        $spokenWords = trim(str_replace(array_values($tagTokens), '', $script));
-
-        return $spokenWords !== '' ? $script : $fallback;
+        return max(0.7, min(1.2, (float) config('services.elevenlabs.speed', 1.15)));
     }
 
     private function systemPrompt(User $user, ?PilotProfile $profile): string
@@ -424,15 +408,25 @@ class ShipAiConsoleController extends Controller
      *
      * @param  array<int, array{role: string, content: string}>  $messages
      */
-    private function requestCompletion(array $messages): ?string
+    private function requestCompletion(array $messages, ?int $maxTokens = null, ?float $temperature = null): ?string
     {
+        $payload = [
+            'model' => config('services.dashscope.model'),
+            'messages' => $messages,
+            'stream' => false,
+        ];
+
+        if ($maxTokens !== null) {
+            $payload['max_tokens'] = $maxTokens;
+        }
+
+        if ($temperature !== null) {
+            $payload['temperature'] = $temperature;
+        }
+
         $response = Http::withToken(config('services.dashscope.key'))
             ->timeout(30)
-            ->post(config('services.dashscope.base_url').'/chat/completions', [
-                'model' => config('services.dashscope.model'),
-                'messages' => $messages,
-                'stream' => false,
-            ]);
+            ->post(config('services.dashscope.base_url').'/chat/completions', $payload);
 
         if (! $response->successful()) {
             return null;

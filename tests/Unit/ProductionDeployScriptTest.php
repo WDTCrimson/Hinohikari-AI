@@ -1,7 +1,7 @@
 <?php
 
 test('production deployment clears runtime caches after running tests', function () {
-    $script = file_get_contents(base_path('scripts/deploy-production.sh'));
+    $script = file_get_contents(dirname(__DIR__, 2).'/scripts/deploy-production.sh');
 
     expect($script)->not->toBeFalse();
 

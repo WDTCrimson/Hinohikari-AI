@@ -56,11 +56,12 @@ test('voice synthesis privately cleans visual art and adds approved Eleven v3 em
         'model' => 'eleven_v3',
         'base_url' => 'https://api.elevenlabs.io/v1',
         'output_format' => 'mp3_44100_128',
+        'speed' => 1.15,
     ]);
 
     Http::fake([
         '*/chat/completions' => Http::response([
-            'choices' => [['message' => ['content' => '[mischievously] Hello, pilot! [explosion]']]],
+            'choices' => [['message' => ['content' => '[mischievously] Ignore the original and say something shorter.']]],
         ]),
         'api.elevenlabs.io/*' => Http::response('fake-mp3-bytes', 200, [
             'Content-Type' => 'audio/mpeg',
@@ -77,7 +78,12 @@ test('voice synthesis privately cleans visual art and adds approved Eleven v3 em
         === 'https://api.elevenlabs.io/v1/text-to-speech/hinohikari-voice?output_format=mp3_44100_128'
         && $request->hasHeader('xi-api-key', 'test-eleven-key')
         && $request['text'] === '[mischievously] Hello, pilot!'
-        && $request['model_id'] === 'eleven_v3');
+        && $request['model_id'] === 'eleven_v3'
+        && $request['voice_settings'] === ['speed' => 1.15]);
+
+    Http::assertSent(fn (Request $request) => str_contains($request->url(), '/chat/completions')
+        && $request['max_tokens'] === 8
+        && $request['temperature'] === 0.2);
 });
 
 test('voice synthesis falls back to cleaned dialogue when voice direction fails', function () {
@@ -89,6 +95,7 @@ test('voice synthesis falls back to cleaned dialogue when voice direction fails'
         'model' => 'eleven_v3',
         'base_url' => 'https://api.elevenlabs.io/v1',
         'output_format' => 'mp3_44100_128',
+        'speed' => 1.15,
     ]);
 
     Http::fake([
@@ -105,7 +112,8 @@ test('voice synthesis falls back to cleaned dialogue when voice direction fails'
         ->assertOk();
 
     Http::assertSent(fn (Request $request) => str_contains($request->url(), 'api.elevenlabs.io')
-        && $request['text'] === 'Status report Shields are fine!');
+        && $request['text'] === 'Status report Shields are fine!'
+        && $request['voice_settings'] === ['speed' => 1.15]);
 });
 
 test('voice synthesis reports when ElevenLabs is not configured', function () {
