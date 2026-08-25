@@ -1,11 +1,16 @@
 import { Head, Link } from '@inertiajs/react';
-import { MessageSquareText, PackageOpen, Sparkles } from 'lucide-react';
+import {
+    Container,
+    MessageSquareText,
+    PackageOpen,
+    Sparkles,
+} from 'lucide-react';
 import type { ReactNode } from 'react';
 
 interface TerminalShellProps {
     title: string;
     shipName: string;
-    current: 'chat' | 'inventory';
+    current: 'chat' | 'inventory' | 'cargo';
     status?: string;
     children: ReactNode;
 }
@@ -18,6 +23,7 @@ const navigation = [
         href: '/inventory',
         icon: PackageOpen,
     },
+    { id: 'cargo', label: 'CARGO', href: '/cargo', icon: Container },
 ] as const;
 
 export function TerminalShell({
@@ -119,7 +125,7 @@ export function TerminalShell({
 
                             <nav
                                 aria-label="Ship terminal"
-                                className="order-3 flex w-full gap-2 sm:order-none sm:w-auto"
+                                className="order-3 grid w-full grid-cols-3 gap-1.5 sm:order-none sm:flex sm:w-auto sm:gap-2"
                             >
                                 {navigation.map((item) => {
                                     const Icon = item.icon;
@@ -134,7 +140,7 @@ export function TerminalShell({
                                                     ? 'page'
                                                     : undefined
                                             }
-                                            className="ship-ai-nav inline-flex min-h-10 flex-1 items-center justify-center gap-2 rounded-md border border-white/15 px-3 text-[16px] tracking-[0.08em] text-[#c8c0dc] transition-colors sm:flex-none"
+                                            className="ship-ai-nav inline-flex min-h-11 items-center justify-center gap-1.5 rounded-md border border-white/15 px-2 text-[14px] tracking-[0.04em] text-[#c8c0dc] transition-colors sm:flex-none sm:gap-2 sm:px-3 sm:text-[16px] sm:tracking-[0.08em]"
                                         >
                                             <Icon
                                                 aria-hidden="true"

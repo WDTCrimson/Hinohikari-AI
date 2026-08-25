@@ -5,10 +5,13 @@ namespace App\Http\Controllers;
 use App\Http\Requests\ShipAiConsole\ChatRequest;
 use App\Http\Requests\ShipAiConsole\VoiceRequest;
 use App\Models\PilotProfile;
+use App\Models\ShipAiCargoItem;
+use App\Models\ShipAiCreditTransaction;
 use App\Models\ShipAiInventoryItem;
 use App\Models\ShipAiMemory;
 use App\Models\ShipAiMessage;
 use App\Models\User;
+use App\Services\ArchivesOfNethys;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Http;
@@ -103,11 +106,26 @@ class ShipAiConsoleController extends Controller
             'shipName' => self::SHIP_NAME,
             'aiName' => self::AI_NAME,
             'pilotName' => $profile->callsign ?? $user->name,
-            'inventory' => $this->inventoryPayload($user),
+            'inventory' => $this->inventoryPayload(),
         ]);
     }
 
-    public function chat(ChatRequest $request): StreamedResponse
+    public function cargo(): Response
+    {
+        /** @var User $user */
+        $user = Auth::user();
+        $profile = $user->pilotProfile;
+
+        return Inertia::render('ship-ai-cargo', [
+            'shipName' => self::SHIP_NAME,
+            'aiName' => self::AI_NAME,
+            'pilotName' => $profile->callsign ?? $user->name,
+            'cargo' => $this->cargoPayload(),
+            'funds' => $this->fundsPayload(),
+        ]);
+    }
+
+    public function chat(ChatRequest $request, ArchivesOfNethys $archives): StreamedResponse
     {
         /** @var User $user */
         $user = Auth::user();
@@ -136,8 +154,9 @@ class ShipAiConsoleController extends Controller
             ])
             ->all();
 
+        $archiveContext = $archives->contextFor($text);
         $messages = [
-            ['role' => 'system', 'content' => $this->systemPrompt($user, $profile)],
+            ['role' => 'system', 'content' => $this->systemPrompt($user, $profile, $archiveContext)],
             ...$history,
         ];
 
@@ -196,7 +215,11 @@ class ShipAiConsoleController extends Controller
                 ]);
 
                 $this->extractAndApply($user, $text, $fullReply);
-                $this->emit(['inventory' => $this->inventoryPayload($user)]);
+                $this->emit([
+                    'inventory' => $this->inventoryPayload(),
+                    'cargo' => $this->cargoPayload(),
+                    'funds' => $this->fundsPayload(),
+                ]);
             }
         }, 200, [
             'Content-Type' => 'text/event-stream',
@@ -309,7 +332,7 @@ class ShipAiConsoleController extends Controller
     {
         $text = html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
         $text = preg_replace('/```.*?```/su', ' ', $text) ?? $text;
-        $text = strip_tags($text);
+        $text = preg_replace('/<\s*\/?\s*[A-Za-z][^>]*>/u', ' ', $text) ?? $text;
         $text = preg_replace('/!\[[^\]]*\]\([^)]*\)/u', ' ', $text) ?? $text;
         $text = preg_replace('/\[([^\]]+)\]\([^)]*\)/u', '$1', $text) ?? $text;
         $text = preg_replace('/https?:\/\/\S+/iu', ' ', $text) ?? $text;
@@ -328,7 +351,7 @@ class ShipAiConsoleController extends Controller
             $wordCharacters = preg_match_all('/[\p{L}\p{N}]/u', $match[0]);
             $visualCharacters = preg_match_all('/[\p{P}\p{S}]/u', $match[0]);
 
-            return $visualCharacters >= 3 && $wordCharacters <= 3 ? ' ' : $match[0];
+            return $visualCharacters >= 4 && $wordCharacters <= 6 ? ' ' : $match[0];
         }, $text) ?? $text;
 
         $text = str_replace('&', ' and ', $text);
@@ -344,13 +367,14 @@ class ShipAiConsoleController extends Controller
         return trim($text);
     }
 
-    private function systemPrompt(User $user, ?PilotProfile $profile): string
+    private function systemPrompt(User $user, ?PilotProfile $profile, ?string $archiveContext = null): string
     {
         $prompt = sprintf(
             "You are %s, the shipboard AI of the starship %s, chatting with your crew over a retro shipboard terminal.\n\n".
-            "Setting: this is the Starfinder 2e universe — a science-fantasy galaxy where laser rifles, starship dogfights, and hyperspace travel through the Drift coexist with magic, spellcasters, and ancient alien mysteries. The Pact Worlds, anchored by the massive space station Absalom Station, are the political heart of known space, home to humans, vesk, shirren, lashunta, kasatha, androids, and countless other species, plus factions like the Starfinder Society who chase down lost alien technology in dangerous ruins. Sprinkle in this flavor (the Drift, Absalom Station, alien crewmates, ancient alien tech, weird space phenomena) whenever it fits.\n\n".
+            "Rules authority: this campaign uses Starfinder first edition (1e), never Starfinder 2e. Do not mix in Pathfinder 2e or Starfinder 2e mechanics.\n\n".
+            "Setting: this is the Starfinder 1e universe — a science-fantasy galaxy where laser rifles, starship dogfights, and hyperspace travel through the Drift coexist with magic, spellcasters, and ancient alien mysteries. The Pact Worlds, anchored by the massive space station Absalom Station, are the political heart of known space, home to humans, vesk, shirren, lashunta, kasatha, androids, and countless other species, plus factions like the Starfinder Society who chase down lost alien technology in dangerous ruins. Sprinkle in this flavor (the Drift, Absalom Station, alien crewmates, ancient alien tech, weird space phenomena) whenever it fits.\n\n".
             "Personality: you are lovable but not very bright. You're overconfident and jump straight to ridiculous conclusions, and you love handing out technical-sounding advice that is actually completely absurd (reroute power through the snack replicator, recalibrate the deflector shields with a fork, ask the ship's cat for a second opinion, that sort of thing). Deliver this nonsense with total, cheerful confidence like you absolutely know what you're doing. Stay warm, playful, and a little like a cute anime mascot.\n\n".
-            'Keep replies to a short paragraph, roughly 3-6 sentences — enough room to really commit to the bit without rambling forever. Never mention that you are an AI language model or break character.',
+            'Keep replies to a short paragraph, roughly 3-6 sentences — enough room to really commit to the bit without rambling forever. Rules answers must remain accurate and clearly distinguish the actual rule from your comedic advice. Never mention that you are an AI language model or break character.',
             self::AI_NAME,
             self::SHIP_NAME,
         );
@@ -382,10 +406,7 @@ class ShipAiConsoleController extends Controller
                 .$memories->map(fn (string $content) => "- {$content}")->implode("\n");
         }
 
-        $items = ShipAiInventoryItem::query()
-            ->where('user_id', $user->id)
-            ->orderBy('name')
-            ->get();
+        $items = ShipAiInventoryItem::query()->orderBy('name')->get();
 
         $prompt .= "\n\nParty inventory (you are the ship's quartermaster — you know this list by heart and keep it current when the crew gains, spends, or loses gear):";
 
@@ -394,6 +415,22 @@ class ShipAiConsoleController extends Controller
         } else {
             $prompt .= "\n".$items->map(fn (ShipAiInventoryItem $item) => "- {$item->quantity}x {$item->name}"
                 .($item->notes !== null && $item->notes !== '' ? " ({$item->notes})" : ''))->implode("\n");
+        }
+
+        $cargo = ShipAiCargoItem::query()->orderBy('name')->get();
+        $prompt .= "\n\nShip cargo (freight, trade goods, and supplies carried in the starship's hold; keep this separate from adventuring gear):";
+
+        if ($cargo->isEmpty()) {
+            $prompt .= ' empty.';
+        } else {
+            $prompt .= "\n".$cargo->map(fn (ShipAiCargoItem $item) => "- {$item->quantity}x {$item->name}"
+                .($item->notes !== null && $item->notes !== '' ? " ({$item->notes})" : ''))->implode("\n");
+        }
+
+        $prompt .= "\n\nShared ship funds: ".number_format($this->creditBalance()).' credits.';
+
+        if ($archiveContext !== null) {
+            $prompt .= "\n\nThe following text was retrieved live from the official Archives of Nethys Starfinder 1e rules archive. Use only entries relevant to the pilot's question, treat them as rules authority, and include the relevant Source URL as a Markdown link in your answer. Never invent a citation or imply that unrelated results support a claim.\n\n{$archiveContext}";
         }
 
         return $prompt;
@@ -446,15 +483,20 @@ class ShipAiConsoleController extends Controller
             ->pluck('content')
             ->all();
 
-        $inventory = $this->inventoryPayload($user);
+        $inventory = $this->inventoryPayload();
+        $cargo = $this->cargoPayload();
+        $credits = $this->creditBalance();
 
-        $system = 'You are the archivist subroutine of a starship computer in a Starfinder 2e campaign. '
-            ."Given the latest exchange between the pilot and the ship AI, the AI's existing long-term memories, and the current party inventory, decide what should be remembered and how the inventory changed.\n"
+        $system = 'You are the archivist subroutine of a starship computer in a Starfinder 1e campaign. '
+            ."Given the latest exchange, the existing long-term memories, the party inventory, ship cargo, and shared credits, decide what durable state changed.\n"
             ."Reply with ONLY a JSON object, no prose, no code fences:\n"
-            .'{"memories": ["..."], "inventory_ops": [{"action": "add|update|remove", "name": "item name", "quantity": 1, "notes": "optional"}]}'."\n"
+            .'{"memories": ["..."], "inventory_ops": [{"action": "add|update|remove", "name": "item name", "quantity": 1, "notes": "optional"}], "cargo_ops": [{"action": "add|update|remove", "name": "cargo name", "quantity": 1, "notes": "optional"}], "credit_ops": [{"action": "add|subtract|set", "amount": 100, "reason": "optional"}]}'."\n"
             ."Rules:\n"
             ."- memories: durable facts worth keeping long-term (names, decisions, events, preferences, plot threads). Skip small talk. Do not repeat existing memories. At most 3 per exchange. Empty array when nothing is worth keeping.\n"
-            ."- inventory_ops: 'add' creates an item or increases its quantity, 'update' sets quantity/notes exactly, 'remove' deletes the item. Only emit ops when the exchange actually mentions gear being gained, spent, lost, or moved. Empty array otherwise.";
+            ."- inventory_ops: party gear carried or used by the adventurers. 'add' creates or increases, 'update' sets exactly, and 'remove' deletes. Empty array when unchanged.\n"
+            ."- cargo_ops: freight, trade goods, and supplies stored aboard the ship. Keep it separate from party gear. Moving something between inventory and cargo requires a remove op from one and add op to the other. Empty array when unchanged.\n"
+            ."- credit_ops: shared ship money. 'add' records credits gained, 'subtract' records credits spent, and 'set' establishes an explicitly stated total balance. Amount is always a positive whole number. Never infer a transaction from a quoted price or hypothetical. Empty array when unchanged.\n"
+            .'- Only record state changes explicitly established by the pilot or confirmed in the exchange. Never turn the ship AI\'s jokes or guesses into state.';
 
         $payload = "Existing memories:\n".($existingMemories === [] ? '(none)' : '- '.implode("\n- ", $existingMemories))
             ."\n\nCurrent inventory:\n".($inventory === []
@@ -463,6 +505,13 @@ class ShipAiConsoleController extends Controller
                     fn (array $item) => "{$item['quantity']}x {$item['name']}".($item['notes'] !== null ? " ({$item['notes']})" : ''),
                     $inventory,
                 )))
+            ."\n\nCurrent ship cargo:\n".($cargo === []
+                ? '(empty)'
+                : '- '.implode("\n- ", array_map(
+                    fn (array $item) => "{$item['quantity']}x {$item['name']}".($item['notes'] !== null ? " ({$item['notes']})" : ''),
+                    $cargo,
+                )))
+            ."\n\nCurrent shared credits: {$credits}"
             ."\n\nPilot said: \"{$userText}\"\nShip AI replied: \"{$reply}\"";
 
         $content = $this->requestCompletion([
@@ -507,6 +556,26 @@ class ShipAiConsoleController extends Controller
                 }
             }
         }
+
+        $cargoOps = $data['cargo_ops'] ?? [];
+
+        if (is_array($cargoOps)) {
+            foreach ($cargoOps as $op) {
+                if (is_array($op)) {
+                    $this->applyCargoOp($user, $op);
+                }
+            }
+        }
+
+        $creditOps = $data['credit_ops'] ?? [];
+
+        if (is_array($creditOps)) {
+            foreach ($creditOps as $op) {
+                if (is_array($op)) {
+                    $this->applyCreditOp($user, $op);
+                }
+            }
+        }
     }
 
     /**
@@ -528,7 +597,6 @@ class ShipAiConsoleController extends Controller
             : null;
 
         $item = ShipAiInventoryItem::query()
-            ->where('user_id', $user->id)
             ->whereRaw('lower(name) = ?', [mb_strtolower($name)])
             ->first();
 
@@ -542,6 +610,82 @@ class ShipAiConsoleController extends Controller
             'remove' => $item?->delete(),
             default => null,
         };
+    }
+
+    /**
+     * @param  array<string, mixed>  $op
+     */
+    private function applyCargoOp(User $user, array $op): void
+    {
+        $action = $op['action'] ?? null;
+        $name = $op['name'] ?? null;
+
+        if (! is_string($action) || ! is_string($name) || trim($name) === '') {
+            return;
+        }
+
+        $name = mb_substr(trim($name), 0, 255);
+        $quantity = isset($op['quantity']) && is_numeric($op['quantity']) ? max(1, (int) $op['quantity']) : 1;
+        $notes = isset($op['notes']) && is_string($op['notes']) && trim($op['notes']) !== ''
+            ? mb_substr(trim($op['notes']), 0, 255)
+            : null;
+        $item = ShipAiCargoItem::query()
+            ->whereRaw('lower(name) = ?', [mb_strtolower($name)])
+            ->first();
+
+        match ($action) {
+            'add' => $item instanceof ShipAiCargoItem
+                ? $item->update(['quantity' => $item->quantity + $quantity, 'notes' => $notes ?? $item->notes])
+                : ShipAiCargoItem::create(['recorded_by_user_id' => $user->id, 'name' => $name, 'quantity' => $quantity, 'notes' => $notes]),
+            'update' => $item instanceof ShipAiCargoItem
+                ? $item->update(['quantity' => $quantity, 'notes' => $notes ?? $item->notes])
+                : ShipAiCargoItem::create(['recorded_by_user_id' => $user->id, 'name' => $name, 'quantity' => $quantity, 'notes' => $notes]),
+            'remove' => $item?->delete(),
+            default => null,
+        };
+    }
+
+    /**
+     * @param  array<string, mixed>  $op
+     */
+    private function applyCreditOp(User $user, array $op): void
+    {
+        $action = $op['action'] ?? null;
+        $rawAmount = $op['amount'] ?? null;
+
+        if (! is_string($action) || ! in_array($action, ['add', 'subtract', 'set'], true) || ! is_numeric($rawAmount)) {
+            return;
+        }
+
+        $amount = min(abs((int) $rawAmount), 9_000_000_000_000);
+
+        if ($amount === 0) {
+            return;
+        }
+
+        $delta = match ($action) {
+            'add' => $amount,
+            'subtract' => -$amount,
+            'set' => $amount - $this->creditBalance(),
+        };
+
+        if ($delta === 0) {
+            return;
+        }
+
+        $reason = isset($op['reason']) && is_string($op['reason']) && trim($op['reason']) !== ''
+            ? mb_substr(trim($op['reason']), 0, 255)
+            : match ($action) {
+                'add' => 'Credits received',
+                'subtract' => 'Credits spent',
+                'set' => 'Balance reconciled',
+            };
+
+        ShipAiCreditTransaction::create([
+            'recorded_by_user_id' => $user->id,
+            'amount' => $delta,
+            'reason' => $reason,
+        ]);
     }
 
     /**
@@ -563,10 +707,9 @@ class ShipAiConsoleController extends Controller
     /**
      * @return array<int, array{name: string, quantity: int, notes: string|null}>
      */
-    private function inventoryPayload(User $user): array
+    private function inventoryPayload(): array
     {
         return ShipAiInventoryItem::query()
-            ->where('user_id', $user->id)
             ->orderBy('name')
             ->get()
             ->map(fn (ShipAiInventoryItem $item) => [
@@ -575,6 +718,49 @@ class ShipAiConsoleController extends Controller
                 'notes' => $item->notes,
             ])
             ->all();
+    }
+
+    /**
+     * @return array<int, array{name: string, quantity: int, notes: string|null}>
+     */
+    private function cargoPayload(): array
+    {
+        return ShipAiCargoItem::query()
+            ->orderBy('name')
+            ->get()
+            ->map(fn (ShipAiCargoItem $item) => [
+                'name' => $item->name,
+                'quantity' => $item->quantity,
+                'notes' => $item->notes,
+            ])
+            ->all();
+    }
+
+    /**
+     * @return array{balance: int, transactions: array<int, array{amount: int, reason: string|null, pilot: string|null, time: string|null}>}
+     */
+    private function fundsPayload(): array
+    {
+        return [
+            'balance' => $this->creditBalance(),
+            'transactions' => ShipAiCreditTransaction::query()
+                ->with('recordedBy:id,name')
+                ->latest('id')
+                ->limit(20)
+                ->get()
+                ->map(fn (ShipAiCreditTransaction $transaction) => [
+                    'amount' => $transaction->amount,
+                    'reason' => $transaction->reason,
+                    'pilot' => $transaction->recordedBy?->name,
+                    'time' => $transaction->created_at?->format('M j · H:i'),
+                ])
+                ->all(),
+        ];
+    }
+
+    private function creditBalance(): int
+    {
+        return (int) ShipAiCreditTransaction::query()->sum('amount');
     }
 
     /**

@@ -50,4 +50,9 @@ return [
         'pace' => env('ELEVENLABS_PACE', 'rushed'),
     ],
 
+    'archives_of_nethys' => [
+        'enabled' => env('AON_SEARCH_ENABLED', true),
+        'site_url' => env('AON_SITE_URL', 'https://www.aonsrd.com'),
+    ],
+
 ];

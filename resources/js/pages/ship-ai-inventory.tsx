@@ -18,7 +18,6 @@ interface ShipAiInventoryProps {
 export default function ShipAiInventory({
     shipName = 'STARFRIT',
     aiName = 'HINOHIKARI',
-    pilotName = 'Koshihikari',
     inventory = [],
 }: ShipAiInventoryProps) {
     const totalUnits = inventory.reduce(
@@ -28,10 +27,10 @@ export default function ShipAiInventory({
 
     return (
         <TerminalShell
-            title={`${shipName} · Cargo Manifest`}
+            title={`${shipName} · Party Inventory`}
             shipName={shipName}
             current="inventory"
-            status="CARGO LINK STABLE"
+            status="PARTY LINK STABLE"
         >
             <section className="flex h-full min-h-0 flex-col">
                 <div className="flex flex-col gap-4 pb-5 sm:flex-row sm:items-end sm:justify-between">
@@ -44,12 +43,12 @@ export default function ShipAiInventory({
                                 letterSpacing: '-0.025em',
                             }}
                         >
-                            Cargo manifest
+                            Party inventory
                         </h1>
                         <p className="mt-2 text-[18px] leading-[1.35] text-[#b1a6cf] sm:text-[20px]">
-                            {aiName} tracks equipment mentioned over comms for{' '}
-                            {pilotName}. Return to the terminal to log gains,
-                            losses, or transfers.
+                            Shared adventuring gear for Koshihikari, Rizky,
+                            Noda, and Garruk. {aiName} updates it from any party
+                            member&apos;s comms.
                         </p>
                     </div>
 
@@ -96,11 +95,12 @@ export default function ShipAiInventory({
                                     fontWeight: 700,
                                 }}
                             >
-                                Cargo hold is empty
+                                Party stores are empty
                             </h2>
                             <p className="mt-2 max-w-[48ch] text-[18px] leading-[1.4] text-[#b1a6cf]">
-                                Tell {aiName} what the crew picked up and the
-                                manifest will update after the transmission.
+                                Tell {aiName} what the party picked up and this
+                                shared inventory will update after the
+                                transmission.
                             </p>
                             <Link
                                 href="/"
@@ -150,7 +150,7 @@ export default function ShipAiInventory({
                     {inventory.length > 0 && (
                         <footer className="flex flex-col gap-3 border-t border-white/10 bg-black/30 px-4 py-3 text-[16px] text-[#988daa] sm:flex-row sm:items-center sm:justify-between sm:px-5">
                             <span>
-                                MANIFEST SYNCED FROM SHIP AI CONVERSATION
+                                PARTY INVENTORY SYNCED FROM ALL FOUR LOGINS
                             </span>
                             <Link
                                 href="/"
