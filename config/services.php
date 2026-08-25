@@ -47,7 +47,7 @@ return [
         'model' => env('ELEVENLABS_MODEL', 'eleven_v3'),
         'base_url' => env('ELEVENLABS_BASE_URL', 'https://api.elevenlabs.io/v1'),
         'output_format' => env('ELEVENLABS_OUTPUT_FORMAT', 'mp3_44100_128'),
-        'speed' => env('ELEVENLABS_SPEED', 1.15),
+        'pace' => env('ELEVENLABS_PACE', 'rushed'),
     ],
 
 ];

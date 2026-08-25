@@ -56,7 +56,7 @@ test('voice synthesis privately cleans visual art and adds approved Eleven v3 em
         'model' => 'eleven_v3',
         'base_url' => 'https://api.elevenlabs.io/v1',
         'output_format' => 'mp3_44100_128',
-        'speed' => 1.15,
+        'pace' => 'rushed',
     ]);
 
     Http::fake([
@@ -77,9 +77,9 @@ test('voice synthesis privately cleans visual art and adds approved Eleven v3 em
     Http::assertSent(fn (Request $request) => $request->url()
         === 'https://api.elevenlabs.io/v1/text-to-speech/hinohikari-voice?output_format=mp3_44100_128'
         && $request->hasHeader('xi-api-key', 'test-eleven-key')
-        && $request['text'] === '[mischievously] Hello, pilot!'
+        && $request['text'] === '[rushed] [mischievously] Hello, pilot!'
         && $request['model_id'] === 'eleven_v3'
-        && $request['voice_settings'] === ['speed' => 1.15]);
+        && ! isset($request['voice_settings']));
 
     Http::assertSent(fn (Request $request) => str_contains($request->url(), '/chat/completions')
         && $request['max_tokens'] === 8
@@ -95,7 +95,7 @@ test('voice synthesis falls back to cleaned dialogue when voice direction fails'
         'model' => 'eleven_v3',
         'base_url' => 'https://api.elevenlabs.io/v1',
         'output_format' => 'mp3_44100_128',
-        'speed' => 1.15,
+        'pace' => 'rushed',
     ]);
 
     Http::fake([
@@ -112,8 +112,8 @@ test('voice synthesis falls back to cleaned dialogue when voice direction fails'
         ->assertOk();
 
     Http::assertSent(fn (Request $request) => str_contains($request->url(), 'api.elevenlabs.io')
-        && $request['text'] === 'Status report Shields are fine!'
-        && $request['voice_settings'] === ['speed' => 1.15]);
+        && $request['text'] === '[rushed] Status report Shields are fine!'
+        && ! isset($request['voice_settings']));
 });
 
 test('voice synthesis reports when ElevenLabs is not configured', function () {

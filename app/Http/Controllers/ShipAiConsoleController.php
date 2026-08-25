@@ -234,9 +234,6 @@ class ShipAiConsoleController extends Controller
             [
                 'text' => $voiceScript,
                 'model_id' => config('services.elevenlabs.model'),
-                'voice_settings' => [
-                    'speed' => $this->elevenLabsSpeed(),
-                ],
             ],
         );
 
@@ -265,8 +262,13 @@ class ShipAiConsoleController extends Controller
         }
 
         $emotionTag = $this->selectVoiceEmotionTag($cleanText);
+        $paceTag = config('services.elevenlabs.pace') === 'rushed' ? 'rushed' : null;
+        $tags = collect([$paceTag, $emotionTag])
+            ->filter()
+            ->map(fn (string $tag) => "[{$tag}]")
+            ->implode(' ');
 
-        return $emotionTag === null ? $cleanText : "[{$emotionTag}] {$cleanText}";
+        return $tags === '' ? $cleanText : "{$tags} {$cleanText}";
     }
 
     /**
@@ -316,7 +318,7 @@ class ShipAiConsoleController extends Controller
 
         $stageDirections = implode('|', array_map(
             fn (string $tag) => preg_quote($tag, '/'),
-            [...self::ELEVENLABS_AUDIO_TAGS, 'clears throat', 'shouts', 'whispers'],
+            [...self::ELEVENLABS_AUDIO_TAGS, 'clears throat', 'rushed', 'shouts', 'whispers'],
         ));
         $text = preg_replace("/\\[(?:{$stageDirections})\\]/iu", ' ', $text) ?? $text;
         $text = preg_replace('/\[([^\]\r\n]+)\]/u', '$1', $text) ?? $text;
@@ -340,11 +342,6 @@ class ShipAiConsoleController extends Controller
         $text = preg_replace('/\s*\R\s*/u', ' ', $text) ?? $text;
 
         return trim($text);
-    }
-
-    private function elevenLabsSpeed(): float
-    {
-        return max(0.7, min(1.2, (float) config('services.elevenlabs.speed', 1.15)));
     }
 
     private function systemPrompt(User $user, ?PilotProfile $profile): string
