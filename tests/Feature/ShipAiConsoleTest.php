@@ -47,25 +47,28 @@ test('inventory has its own page and is scoped to the signed-in pilot', function
             ->where('inventory.0.notes', 'Port med locker'));
 });
 
-test('voice synthesis is proxied through ElevenLabs', function () {
+test('voice synthesis privately cleans visual art and adds approved Eleven v3 emotion tags', function () {
     $user = User::factory()->create();
 
     config()->set('services.elevenlabs', [
         'key' => 'test-eleven-key',
         'voice_id' => 'hinohikari-voice',
-        'model' => 'eleven_flash_v2_5',
+        'model' => 'eleven_v3',
         'base_url' => 'https://api.elevenlabs.io/v1',
         'output_format' => 'mp3_44100_128',
     ]);
 
     Http::fake([
+        '*/chat/completions' => Http::response([
+            'choices' => [['message' => ['content' => '[mischievously] Hello, pilot! [explosion]']]],
+        ]),
         'api.elevenlabs.io/*' => Http::response('fake-mp3-bytes', 200, [
             'Content-Type' => 'audio/mpeg',
         ]),
     ]);
 
     $this->actingAs($user)
-        ->post(route('ship-ai-console.voice'), ['text' => 'Hello, pilot!'])
+        ->post(route('ship-ai-console.voice'), ['text' => '**Hello**, pilot! (≧▽≦) ☆'])
         ->assertOk()
         ->assertHeader('Content-Type', 'audio/mpeg')
         ->assertContent('fake-mp3-bytes');
@@ -73,8 +76,36 @@ test('voice synthesis is proxied through ElevenLabs', function () {
     Http::assertSent(fn (Request $request) => $request->url()
         === 'https://api.elevenlabs.io/v1/text-to-speech/hinohikari-voice?output_format=mp3_44100_128'
         && $request->hasHeader('xi-api-key', 'test-eleven-key')
-        && $request['text'] === 'Hello, pilot!'
-        && $request['model_id'] === 'eleven_flash_v2_5');
+        && $request['text'] === '[mischievously] Hello, pilot!'
+        && $request['model_id'] === 'eleven_v3');
+});
+
+test('voice synthesis falls back to cleaned dialogue when voice direction fails', function () {
+    $user = User::factory()->create();
+
+    config()->set('services.elevenlabs', [
+        'key' => 'test-eleven-key',
+        'voice_id' => 'hinohikari-voice',
+        'model' => 'eleven_v3',
+        'base_url' => 'https://api.elevenlabs.io/v1',
+        'output_format' => 'mp3_44100_128',
+    ]);
+
+    Http::fake([
+        '*/chat/completions' => Http::response([], 500),
+        'api.elevenlabs.io/*' => Http::response('fake-mp3-bytes', 200, [
+            'Content-Type' => 'audio/mpeg',
+        ]),
+    ]);
+
+    $this->actingAs($user)
+        ->post(route('ship-ai-console.voice'), [
+            'text' => "### Status report\n\n*beeps happily* Shields are fine! (^_^)",
+        ])
+        ->assertOk();
+
+    Http::assertSent(fn (Request $request) => str_contains($request->url(), 'api.elevenlabs.io')
+        && $request['text'] === 'Status report Shields are fine!');
 });
 
 test('voice synthesis reports when ElevenLabs is not configured', function () {

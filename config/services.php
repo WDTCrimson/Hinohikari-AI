@@ -44,7 +44,7 @@ return [
     'elevenlabs' => [
         'key' => env('ELEVENLABS_API_KEY'),
         'voice_id' => env('ELEVENLABS_VOICE_ID'),
-        'model' => env('ELEVENLABS_MODEL', 'eleven_flash_v2_5'),
+        'model' => env('ELEVENLABS_MODEL', 'eleven_v3'),
         'base_url' => env('ELEVENLABS_BASE_URL', 'https://api.elevenlabs.io/v1'),
         'output_format' => env('ELEVENLABS_OUTPUT_FORMAT', 'mp3_44100_128'),
     ],

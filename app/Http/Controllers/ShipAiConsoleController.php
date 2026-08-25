@@ -32,6 +32,29 @@ class ShipAiConsoleController extends Controller
      */
     private const MEMORY_LIMIT = 50;
 
+    /**
+     * Vocal-only Eleven v3 directions that the private voice pass may emit.
+     * Visual stage directions and sound effects are intentionally excluded.
+     *
+     * @var array<int, string>
+     */
+    private const ELEVENLABS_AUDIO_TAGS = [
+        'cheerfully',
+        'curious',
+        'dramatically',
+        'excited',
+        'exhales',
+        'giggles',
+        'laughs',
+        'mischievously',
+        'sarcastic',
+        'sighs',
+        'warmly',
+        'whispers',
+    ];
+
+    private const ELEVENLABS_AUDIO_TAG_LIMIT = 3;
+
     public function index(): Response
     {
         /** @var User $user */
@@ -196,6 +219,14 @@ class ShipAiConsoleController extends Controller
             ], 503);
         }
 
+        $voiceScript = $this->prepareVoiceScript($request->validated('text'));
+
+        if ($voiceScript === '') {
+            return response()->json([
+                'message' => 'That transmission contains no speakable dialogue.',
+            ], 422);
+        }
+
         $baseUrl = rtrim((string) config('services.elevenlabs.base_url'), '/');
         $outputFormat = (string) config('services.elevenlabs.output_format');
         $response = Http::withHeaders([
@@ -204,7 +235,7 @@ class ShipAiConsoleController extends Controller
         ])->timeout(45)->post(
             $baseUrl.'/text-to-speech/'.rawurlencode($voiceId).'?output_format='.rawurlencode($outputFormat),
             [
-                'text' => $request->validated('text'),
+                'text' => $voiceScript,
                 'model_id' => config('services.elevenlabs.model'),
             ],
         );
@@ -219,6 +250,117 @@ class ShipAiConsoleController extends Controller
             'Content-Type' => $response->header('Content-Type') ?: 'audio/mpeg',
             'Cache-Control' => 'private, no-store',
         ]);
+    }
+
+    /**
+     * Build a private ElevenLabs script without changing the reply shown in
+     * the terminal or stored in chat history.
+     */
+    private function prepareVoiceScript(string $displayText): string
+    {
+        $cleanText = $this->cleanVoiceText($displayText);
+
+        if ($cleanText === '' || config('services.elevenlabs.model') !== 'eleven_v3') {
+            return $cleanText;
+        }
+
+        $allowedTags = collect(self::ELEVENLABS_AUDIO_TAGS)
+            ->map(fn (string $tag) => "[{$tag}]")
+            ->implode(', ');
+
+        $directedScript = $this->requestCompletion([
+            [
+                'role' => 'system',
+                'content' => 'You are the private voice director for HINOHIKARI, a cheerful, overconfident anime-mascot starship AI. '
+                    .'Prepare dialogue for ElevenLabs Eleven v3. Add one to three inline vocal audio tags that fit the emotional delivery. '
+                    ."You may use ONLY these tags: {$allowedTags}. Do not add sound effects, visual actions, speaker labels, markdown, or new spoken words. "
+                    .'Keep every spoken word and its meaning unchanged. Return only the final tagged speech script, with no explanation or code fence.',
+            ],
+            ['role' => 'user', 'content' => $cleanText],
+        ]);
+
+        if ($directedScript === null) {
+            return $cleanText;
+        }
+
+        return $this->sanitizeVoiceScript($directedScript, $cleanText);
+    }
+
+    /**
+     * Remove content that works visually in chat but sounds bad when read:
+     * emoji, kaomoji, ASCII art, URLs, code blocks, and Markdown decoration.
+     * Natural sentence punctuation is retained because it guides delivery.
+     */
+    private function cleanVoiceText(string $text): string
+    {
+        $text = html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $text = preg_replace('/```.*?```/su', ' ', $text) ?? $text;
+        $text = strip_tags($text);
+        $text = preg_replace('/!\[[^\]]*\]\([^)]*\)/u', ' ', $text) ?? $text;
+        $text = preg_replace('/\[([^\]]+)\]\([^)]*\)/u', '$1', $text) ?? $text;
+        $text = preg_replace('/https?:\/\/\S+/iu', ' ', $text) ?? $text;
+        $text = preg_replace('/\*\*([^*\r\n]+)\*\*/u', '$1', $text) ?? $text;
+        $text = preg_replace('/(?<!\*)\*([^*\r\n]{1,80})\*(?!\*)/u', ' ', $text) ?? $text;
+
+        $stageDirections = implode('|', array_map(
+            fn (string $tag) => preg_quote($tag, '/'),
+            self::ELEVENLABS_AUDIO_TAGS,
+        ));
+        $text = preg_replace("/\\[(?:{$stageDirections})\\]/iu", ' ', $text) ?? $text;
+        $text = preg_replace('/\[([^\]\r\n]+)\]/u', '$1', $text) ?? $text;
+        $text = preg_replace("/(?:<3|[:;=8xX][-^']?[)(\\/\\\\DPpOo])+/u", ' ', $text) ?? $text;
+
+        $text = preg_replace_callback('/\S+/u', function (array $match): string {
+            $wordCharacters = preg_match_all('/[\p{L}\p{N}]/u', $match[0]);
+            $visualCharacters = preg_match_all('/[\p{P}\p{S}]/u', $match[0]);
+
+            return $visualCharacters >= 3 && $wordCharacters <= 3 ? ' ' : $match[0];
+        }, $text) ?? $text;
+
+        $text = str_replace('&', ' and ', $text);
+        $text = preg_replace('/[\p{So}\p{Sk}\p{Sm}\p{Co}]/u', ' ', $text) ?? $text;
+        $text = preg_replace('/[\x{200B}-\x{200D}\x{FE0E}\x{FE0F}]/u', '', $text) ?? $text;
+        $text = preg_replace('/(^|\R)\s*[-+>]+\s+/u', '$1', $text) ?? $text;
+        $text = str_replace(['`', '#', '_', '~', '{', '}', '[', ']'], ' ', $text);
+        $text = preg_replace('/([!?])\1+/u', '$1', $text) ?? $text;
+        $text = preg_replace('/\.{4,}/u', '...', $text) ?? $text;
+        $text = preg_replace('/[\t ]+/u', ' ', $text) ?? $text;
+        $text = preg_replace('/\s*\R\s*/u', ' ', $text) ?? $text;
+
+        return trim($text);
+    }
+
+    /**
+     * Enforce the vocal tag allowlist and strip any formatting added by the
+     * voice-director model before the script reaches ElevenLabs.
+     */
+    private function sanitizeVoiceScript(string $script, string $fallback): string
+    {
+        $script = preg_replace('/^```(?:text)?\s*|\s*```$/iu', '', trim($script)) ?? trim($script);
+        $tagTokens = [];
+        $tagCount = 0;
+
+        $script = preg_replace_callback('/\[([^\]\r\n]{1,40})\]/u', function (array $match) use (&$tagTokens, &$tagCount): string {
+            $tag = mb_strtolower(trim($match[1]));
+
+            if ($tagCount >= self::ELEVENLABS_AUDIO_TAG_LIMIT || ! in_array($tag, self::ELEVENLABS_AUDIO_TAGS, true)) {
+                return ' ';
+            }
+
+            $token = 'HINOAUDIOTAG'.count($tagTokens);
+            $tagTokens[$token] = "[{$tag}]";
+            $tagCount++;
+
+            return " {$token} ";
+        }, $script) ?? $script;
+
+        $script = $this->cleanVoiceText($script);
+        $script = strtr($script, $tagTokens);
+        $script = preg_replace('/[\t ]+/u', ' ', $script) ?? $script;
+        $script = trim(mb_substr($script, 0, 5000));
+        $spokenWords = trim(str_replace(array_values($tagTokens), '', $script));
+
+        return $spokenWords !== '' ? $script : $fallback;
     }
 
     private function systemPrompt(User $user, ?PilotProfile $profile): string
