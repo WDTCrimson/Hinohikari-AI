@@ -5,6 +5,7 @@ use App\Models\ShipAiMemory;
 use App\Models\User;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
+use Inertia\Testing\AssertableInertia as Assert;
 
 function fakeSseReply(string $text): string
 {
@@ -18,6 +19,78 @@ function fakeExtractionReply(mixed $content): string
         'choices' => [['message' => ['content' => is_string($content) ? $content : json_encode($content)]]],
     ]);
 }
+
+test('inventory has its own page and is scoped to the signed-in pilot', function () {
+    $user = User::factory()->create();
+    $otherUser = User::factory()->create();
+
+    ShipAiInventoryItem::create([
+        'user_id' => $user->id,
+        'name' => 'Serum of healing',
+        'quantity' => 2,
+        'notes' => 'Port med locker',
+    ]);
+    ShipAiInventoryItem::create([
+        'user_id' => $otherUser->id,
+        'name' => 'Private datapad',
+        'quantity' => 1,
+    ]);
+
+    $this->actingAs($user)
+        ->get(route('ship-ai-inventory'))
+        ->assertOk()
+        ->assertInertia(fn (Assert $page) => $page
+            ->component('ship-ai-inventory')
+            ->has('inventory', 1)
+            ->where('inventory.0.name', 'Serum of healing')
+            ->where('inventory.0.quantity', 2)
+            ->where('inventory.0.notes', 'Port med locker'));
+});
+
+test('voice synthesis is proxied through ElevenLabs', function () {
+    $user = User::factory()->create();
+
+    config()->set('services.elevenlabs', [
+        'key' => 'test-eleven-key',
+        'voice_id' => 'hinohikari-voice',
+        'model' => 'eleven_flash_v2_5',
+        'base_url' => 'https://api.elevenlabs.io/v1',
+        'output_format' => 'mp3_44100_128',
+    ]);
+
+    Http::fake([
+        'api.elevenlabs.io/*' => Http::response('fake-mp3-bytes', 200, [
+            'Content-Type' => 'audio/mpeg',
+        ]),
+    ]);
+
+    $this->actingAs($user)
+        ->post(route('ship-ai-console.voice'), ['text' => 'Hello, pilot!'])
+        ->assertOk()
+        ->assertHeader('Content-Type', 'audio/mpeg')
+        ->assertContent('fake-mp3-bytes');
+
+    Http::assertSent(fn (Request $request) => $request->url()
+        === 'https://api.elevenlabs.io/v1/text-to-speech/hinohikari-voice?output_format=mp3_44100_128'
+        && $request->hasHeader('xi-api-key', 'test-eleven-key')
+        && $request['text'] === 'Hello, pilot!'
+        && $request['model_id'] === 'eleven_flash_v2_5');
+});
+
+test('voice synthesis reports when ElevenLabs is not configured', function () {
+    $user = User::factory()->create();
+
+    config()->set('services.elevenlabs.key');
+    config()->set('services.elevenlabs.voice_id');
+
+    $this->actingAs($user)
+        ->postJson(route('ship-ai-console.voice'), ['text' => 'Hello, pilot!'])
+        ->assertStatus(503)
+        ->assertJsonPath(
+            'message',
+            'Voice channel is not configured. Add an ElevenLabs API key and voice ID.',
+        );
+});
 
 test('chat stores extracted memories and inventory ops', function () {
     $user = User::factory()->create();

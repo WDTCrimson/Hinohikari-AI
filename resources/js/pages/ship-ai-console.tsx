@@ -1,6 +1,7 @@
-import { Head } from '@inertiajs/react';
+import { LoaderCircle, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { TerminalShell } from '@/components/ship-ai/terminal-shell';
 
 interface InitialMessage {
     role: 'user' | 'assistant';
@@ -9,18 +10,12 @@ interface InitialMessage {
     time: string;
 }
 
-interface InventoryItem {
-    name: string;
-    quantity: number;
-    notes: string | null;
-}
-
 interface ShipAiConsoleProps {
     shipName?: string;
     aiName?: string;
     pilotName?: string;
     messages?: InitialMessage[];
-    inventory?: InventoryItem[];
+    voiceAvailable?: boolean;
 }
 
 interface ConsoleMessage {
@@ -33,8 +28,6 @@ interface ConsoleMessage {
     isError?: boolean;
 }
 
-const PALETTE = { hex: '#ff4d9e', hex2: '#4de3ff' };
-
 function messageColor(role: 'user' | 'assistant') {
     return role === 'assistant'
         ? { color: 'var(--accent)', glow: 'var(--glow)' }
@@ -42,10 +35,10 @@ function messageColor(role: 'user' | 'assistant') {
 }
 
 function timeNow() {
-    const d = new Date();
+    const date = new Date();
 
-    return [d.getHours(), d.getMinutes(), d.getSeconds()]
-        .map((n) => String(n).padStart(2, '0'))
+    return [date.getHours(), date.getMinutes(), date.getSeconds()]
+        .map((number) => String(number).padStart(2, '0'))
         .join(':');
 }
 
@@ -60,48 +53,176 @@ export default function ShipAiConsole({
     aiName = 'HINOHIKARI',
     pilotName = 'Koshihikari',
     messages: initialMessages = [],
-    inventory: initialInventory = [],
+    voiceAvailable = false,
 }: ShipAiConsoleProps) {
-    const palette = PALETTE;
-
     const [messages, setMessages] = useState<ConsoleMessage[]>(() =>
-        initialMessages.map((m) => ({
-            tag: m.tag,
-            role: m.role,
-            ...messageColor(m.role),
-            time: m.time,
-            text: m.content,
+        initialMessages.map((message) => ({
+            tag: message.tag,
+            role: message.role,
+            ...messageColor(message.role),
+            time: message.time,
+            text: message.content,
         })),
     );
-    const [inventory, setInventory] =
-        useState<InventoryItem[]>(initialInventory);
     const [draft, setDraft] = useState('');
     const [aiTyping, setAiTyping] = useState(false);
     const [speaking, setSpeaking] = useState(false);
+    const [voiceLoading, setVoiceLoading] = useState(false);
+    const [voiceEnabled, setVoiceEnabled] = useState(
+        () =>
+            voiceAvailable &&
+            typeof window !== 'undefined' &&
+            localStorage.getItem('ship-ai-voice') === 'on',
+    );
+    const [voiceStatus, setVoiceStatus] = useState<string | null>(null);
     const logRef = useRef<HTMLDivElement>(null);
-    const abortRef = useRef<AbortController | null>(null);
+    const chatAbortRef = useRef<AbortController | null>(null);
+    const voiceAbortRef = useRef<AbortController | null>(null);
+    const audioRef = useRef<HTMLAudioElement | null>(null);
+    const audioUrlRef = useRef<string | null>(null);
 
     const scrollDown = () => {
         requestAnimationFrame(() => {
-            const el = logRef.current;
+            const element = logRef.current;
 
-            if (el) {
-                el.scrollTop = el.scrollHeight;
+            if (element) {
+                element.scrollTop = element.scrollHeight;
             }
         });
+    };
+
+    const releaseAudio = () => {
+        audioRef.current?.pause();
+        audioRef.current = null;
+
+        if (audioUrlRef.current) {
+            URL.revokeObjectURL(audioUrlRef.current);
+            audioUrlRef.current = null;
+        }
+    };
+
+    const stopVoice = () => {
+        voiceAbortRef.current?.abort();
+        voiceAbortRef.current = null;
+        releaseAudio();
+        setVoiceLoading(false);
+        setSpeaking(false);
     };
 
     useEffect(() => {
         scrollDown();
 
-        return () => abortRef.current?.abort();
-    }, []);
+        return () => {
+            chatAbortRef.current?.abort();
+            voiceAbortRef.current?.abort();
+            releaseAudio();
+        };
+    }, [voiceAvailable]);
+
+    const speak = async (text: string) => {
+        if (!voiceAvailable || text.trim() === '') {
+            return;
+        }
+
+        stopVoice();
+        setVoiceLoading(true);
+        setVoiceStatus('SYNTHESIZING VOICE…');
+        const controller = new AbortController();
+        voiceAbortRef.current = controller;
+
+        try {
+            const response = await fetch('/ship-ai-console/voice', {
+                method: 'POST',
+                credentials: 'same-origin',
+                signal: controller.signal,
+                headers: {
+                    'Content-Type': 'application/json',
+                    Accept: 'audio/mpeg',
+                    'X-XSRF-TOKEN': getCsrfToken(),
+                },
+                body: JSON.stringify({ text }),
+            });
+
+            if (!response.ok) {
+                const error = (await response.json().catch(() => null)) as {
+                    message?: string;
+                } | null;
+
+                throw new Error(
+                    error?.message ??
+                        `Voice synthesis failed (${response.status}).`,
+                );
+            }
+
+            const blob = await response.blob();
+            const url = URL.createObjectURL(blob);
+            const audio = new Audio(url);
+            audioRef.current = audio;
+            audioUrlRef.current = url;
+            audio.onended = () => {
+                if (audioRef.current !== audio) {
+                    return;
+                }
+
+                releaseAudio();
+                setSpeaking(false);
+                setVoiceStatus('VOICE CHANNEL READY');
+            };
+            audio.onerror = () => {
+                if (audioRef.current !== audio) {
+                    return;
+                }
+
+                releaseAudio();
+                setSpeaking(false);
+                setVoiceStatus('AUDIO PLAYBACK FAILED — RETRY');
+            };
+
+            setVoiceLoading(false);
+            setSpeaking(true);
+            setVoiceStatus('VOICE PLAYBACK ACTIVE');
+            await audio.play();
+        } catch (error) {
+            if (voiceAbortRef.current !== controller) {
+                return;
+            }
+
+            if ((error as Error).name !== 'AbortError') {
+                setVoiceStatus(
+                    (error as Error).message ||
+                        'VOICE CHANNEL LOST — TRY AGAIN',
+                );
+            }
+
+            releaseAudio();
+            setVoiceLoading(false);
+            setSpeaking(false);
+        } finally {
+            if (voiceAbortRef.current === controller) {
+                voiceAbortRef.current = null;
+            }
+        }
+    };
+
+    const toggleVoice = () => {
+        if (!voiceAvailable) {
+            return;
+        }
+
+        const next = !voiceEnabled;
+        setVoiceEnabled(next);
+        localStorage.setItem('ship-ai-voice', next ? 'on' : 'off');
+        setVoiceStatus(next ? 'AUTO-VOICE ARMED' : 'VOICE CHANNEL MUTED');
+
+        if (!next) {
+            stopVoice();
+        }
+    };
 
     const showError = (text: string) => {
         setAiTyping(false);
-        setSpeaking(false);
-        setMessages((prev) => [
-            ...prev,
+        setMessages((previous) => [
+            ...previous,
             {
                 tag: 'SYSTEM',
                 role: 'assistant',
@@ -115,16 +236,16 @@ export default function ShipAiConsole({
         scrollDown();
     };
 
-    const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
-        e.preventDefault();
+    const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
 
         const text = draft.trim();
 
-        if (!text) {
+        if (!text || aiTyping) {
             return;
         }
 
-        const userMsg: ConsoleMessage = {
+        const userMessage: ConsoleMessage = {
             tag: pilotName.toUpperCase(),
             role: 'user',
             ...messageColor('user'),
@@ -132,13 +253,13 @@ export default function ShipAiConsole({
             text,
         };
 
-        setMessages((prev) => [...prev, userMsg]);
+        setMessages((previous) => [...previous, userMessage]);
         setDraft('');
         setAiTyping(true);
         scrollDown();
 
         const controller = new AbortController();
-        abortRef.current = controller;
+        chatAbortRef.current = controller;
 
         try {
             const response = await fetch('/ship-ai-console/chat', {
@@ -175,9 +296,7 @@ export default function ShipAiConsole({
                 }
 
                 buffer += decoder.decode(value, { stream: true });
-
                 const parts = buffer.split('\n\n');
-
                 buffer = parts.pop() ?? '';
 
                 for (const part of parts) {
@@ -196,14 +315,7 @@ export default function ShipAiConsole({
                     const parsed = JSON.parse(payload) as {
                         content?: string;
                         error?: string;
-                        inventory?: InventoryItem[];
                     };
-
-                    if (Array.isArray(parsed.inventory)) {
-                        setInventory(parsed.inventory);
-
-                        continue;
-                    }
 
                     if (parsed.error) {
                         showError(parsed.error);
@@ -218,9 +330,8 @@ export default function ShipAiConsole({
                     if (!replyStarted) {
                         replyStarted = true;
                         setAiTyping(false);
-                        setSpeaking(true);
-                        setMessages((prev) => [
-                            ...prev,
+                        setMessages((previous) => [
+                            ...previous,
                             {
                                 tag: aiName,
                                 role: 'assistant',
@@ -232,10 +343,8 @@ export default function ShipAiConsole({
                     }
 
                     replyText += parsed.content;
-
-                    setMessages((prev) => {
-                        const next = [...prev];
-
+                    setMessages((previous) => {
+                        const next = [...previous];
                         next[next.length - 1] = {
                             ...next[next.length - 1],
                             text: replyText,
@@ -249,6 +358,8 @@ export default function ShipAiConsole({
 
             if (!replyStarted) {
                 showError('Ship AI stayed silent — no reply came through.');
+            } else if (voiceEnabled) {
+                void speak(replyText);
             }
         } catch (error) {
             if ((error as Error).name !== 'AbortError') {
@@ -256,387 +367,302 @@ export default function ShipAiConsole({
             }
         } finally {
             setAiTyping(false);
-            setSpeaking(false);
-            abortRef.current = null;
+            chatAbortRef.current = null;
         }
     };
 
-    const bars = Array.from({ length: 9 }, (_, i) => ({
+    const bars = Array.from({ length: 9 }, (_, index) => ({
         animation: speaking
-            ? `bounceBar ${0.5 + (i % 4) * 0.12}s ease-in-out infinite`
+            ? `bounceBar ${0.5 + (index % 4) * 0.12}s ease-in-out infinite`
             : 'none',
     }));
 
     return (
-        <>
-            <Head title={`${shipName} · Shipboard Intelligence Terminal`}>
-                <link rel="preconnect" href="https://fonts.googleapis.com" />
-                <link
-                    href="https://fonts.googleapis.com/css2?family=VT323&family=M+PLUS+Rounded+1c:wght@500;700;800&display=swap"
-                    rel="stylesheet"
-                />
-                <style>{`
-                    @keyframes ship-ai-scan { 0% { background-position: 0 0; } 100% { background-position: 0 8px; } }
-                    @keyframes ship-ai-flicker { 0%, 100% { opacity: 1; } 92% { opacity: 1; } 93% { opacity: 0.82; } 94% { opacity: 1; } }
-                    @keyframes ship-ai-blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
-                    @keyframes bounceBar { 0%, 100% { transform: scaleY(0.25); } 50% { transform: scaleY(1); } }
-                    .ship-ai-console-root { --accent: ${palette.hex}; --accent2: ${palette.hex2}; --glow: ${palette.hex}; }
-                    .ship-ai-console-root ::selection { background: var(--accent); color: #05030a; }
-                    .ship-ai-console-send:hover { background: var(--accent); color: #05030a; }
-                `}</style>
-            </Head>
-
-            <div
-                className="ship-ai-console-root flex h-screen w-screen items-center justify-center overflow-hidden"
-                style={{
-                    background: '#05030a',
-                    fontFamily: "'VT323', monospace",
-                }}
-            >
-                <div
-                    className="relative overflow-hidden rounded-[28px]"
-                    style={{
-                        width: 'min(96vw, 1180px)',
-                        height: 'min(94vh, 760px)',
-                        background:
-                            'radial-gradient(ellipse at center, #1c1030 0%, #0a0614 70%, #030208 100%)',
-                        boxShadow:
-                            '0 0 0 10px #0d0714, 0 0 0 13px #241536, 0 30px 80px rgba(0,0,0,0.7), inset 0 0 120px rgba(0,0,0,0.6)',
-                        animation: 'ship-ai-flicker 6s infinite',
-                    }}
-                >
+        <TerminalShell
+            title={`${shipName} · Shipboard Intelligence Terminal`}
+            shipName={shipName}
+            current="chat"
+        >
+            <div className="flex h-full min-h-0 flex-col gap-4 lg:flex-row lg:gap-5">
+                <aside className="flex shrink-0 items-center gap-4 border-b border-dashed border-white/15 pb-4 lg:w-[200px] lg:flex-col lg:border-b-0 lg:pb-0">
                     <div
-                        className="pointer-events-none absolute inset-0 z-[5] rounded-[28px]"
+                        className="size-24 shrink-0 overflow-hidden rounded-full sm:size-28 lg:size-[150px]"
                         style={{
-                            background:
-                                'repeating-linear-gradient(0deg, rgba(0,0,0,0.18) 0px, rgba(0,0,0,0.18) 1px, transparent 2px, transparent 4px)',
-                            animation: 'ship-ai-scan 0.6s linear infinite',
-                            mixBlendMode: 'overlay',
+                            border: '3px solid var(--accent)',
+                            boxShadow: '0 0 22px var(--glow)',
+                            background: '#150c24',
                         }}
-                    />
-                    <div
-                        className="pointer-events-none absolute inset-0 z-[5] rounded-[28px]"
-                        style={{
-                            boxShadow:
-                                'inset 0 0 140px rgba(0,0,0,0.75), inset 0 0 40px rgba(0,0,0,0.5)',
-                        }}
-                    />
+                    >
+                        <img
+                            src="/Hinohikari.png"
+                            alt={`${aiName} portrait`}
+                            className="h-full w-full object-cover"
+                        />
+                    </div>
 
-                    <div className="relative z-[2] flex h-full flex-col px-6 pt-[22px] pb-[18px]">
+                    <div className="min-w-0 flex-1 lg:w-full lg:text-center">
                         <div
-                            className="mb-3.5 flex items-center justify-between pb-3"
+                            className="truncate text-[22px] sm:text-[26px]"
                             style={{
-                                borderBottom:
-                                    '1px solid rgba(255,255,255,0.12)',
+                                fontFamily: "'M PLUS Rounded 1c'",
+                                fontWeight: 800,
+                                color: 'var(--accent)',
+                                textShadow: '0 0 8px var(--glow)',
                             }}
                         >
-                            <div className="flex items-baseline gap-2.5">
-                                <span
+                            {aiName}
+                        </div>
+                        <div className="text-[15px] tracking-[0.09em] text-[#b1a6cf] sm:text-[16px]">
+                            SHIP AI · v0.8
+                        </div>
+
+                        <div className="mt-3 hidden h-[34px] items-end justify-center gap-1 sm:flex">
+                            {bars.map((bar, index) => (
+                                <div
+                                    key={index}
+                                    className="h-full w-[5px] rounded-[3px] bg-[var(--accent)]"
                                     style={{
-                                        fontFamily: "'M PLUS Rounded 1c'",
-                                        fontWeight: 800,
-                                        fontSize: 22,
-                                        color: 'var(--accent)',
-                                        letterSpacing: 1,
-                                        textShadow: '0 0 10px var(--glow)',
-                                    }}
-                                >
-                                    ✦ {shipName}
-                                </span>
-                                <span
-                                    style={{ fontSize: 19, color: '#7a7196' }}
-                                >
-                                    SHIPBOARD INTELLIGENCE TERMINAL
-                                </span>
-                            </div>
-                            <div
-                                className="flex items-center gap-2"
-                                style={{ fontSize: 19, color: '#8ef7b0' }}
-                            >
-                                <span
-                                    style={{
-                                        width: 9,
-                                        height: 9,
-                                        borderRadius: '50%',
-                                        background: '#3dffa0',
-                                        boxShadow: '0 0 8px #3dffa0',
-                                        animation:
-                                            'ship-ai-blink 1.6s infinite',
+                                        boxShadow: '0 0 6px var(--glow)',
+                                        transformOrigin: 'bottom',
+                                        animation: bar.animation,
                                     }}
                                 />
-                                LINK STABLE
-                            </div>
+                            ))}
                         </div>
-
-                        <div className="flex min-h-0 flex-1 gap-5">
-                            <div className="flex w-[200px] shrink-0 flex-col items-center gap-3.5">
-                                <div
-                                    className="flex items-center justify-center overflow-hidden rounded-full"
-                                    style={{
-                                        width: 150,
-                                        height: 150,
-                                        border: '3px solid var(--accent)',
-                                        boxShadow: '0 0 22px var(--glow)',
-                                        background: '#150c24',
-                                    }}
-                                >
-                                    <img
-                                        src="/Hinohikari.png"
-                                        alt={`${aiName} portrait`}
-                                        className="h-full w-full object-cover"
-                                    />
-                                </div>
-                                <div className="text-center">
-                                    <div
-                                        style={{
-                                            fontFamily: "'M PLUS Rounded 1c'",
-                                            fontWeight: 800,
-                                            fontSize: 26,
-                                            color: 'var(--accent)',
-                                            textShadow: '0 0 8px var(--glow)',
-                                        }}
-                                    >
-                                        {aiName}
-                                    </div>
-                                    <div
-                                        style={{
-                                            fontSize: 16,
-                                            color: '#a598c7',
-                                            letterSpacing: 1.5,
-                                        }}
-                                    >
-                                        SHIP AI · v0.7
-                                    </div>
-                                </div>
-
-                                <div className="mt-1.5 flex h-[34px] items-end gap-1">
-                                    {bars.map((bar, i) => (
-                                        <div
-                                            key={i}
-                                            style={{
-                                                width: 5,
-                                                height: '100%',
-                                                borderRadius: 3,
-                                                background: 'var(--accent)',
-                                                boxShadow:
-                                                    '0 0 6px var(--glow)',
-                                                transformOrigin: 'bottom',
-                                                animation: bar.animation,
-                                            }}
-                                        />
-                                    ))}
-                                </div>
-                                <div
-                                    style={{
-                                        fontSize: 16,
-                                        color: '#8ef7b0',
-                                        opacity: speaking ? 1 : 0.15,
-                                    }}
-                                >
-                                    ◉ SPEAKING
-                                </div>
-
-                                <div
-                                    className="mt-2 w-full pt-2.5 text-[16px] leading-[1.6]"
-                                    style={{
-                                        borderTop:
-                                            '1px dashed rgba(255,255,255,0.15)',
-                                        color: '#7a7196',
-                                    }}
-                                >
-                                    <div>
-                                        PILOT:{' '}
-                                        <span style={{ color: '#e8e6ff' }}>
-                                            {pilotName}
-                                        </span>
-                                    </div>
-                                    <div>
-                                        SECTOR:{' '}
-                                        <span style={{ color: '#e8e6ff' }}>
-                                            Vast-9 Drift
-                                        </span>
-                                    </div>
-                                </div>
-
-                                <div
-                                    className="mt-2 flex min-h-0 w-full flex-1 flex-col overflow-y-auto pt-2.5 text-[16px] leading-[1.6]"
-                                    style={{
-                                        borderTop:
-                                            '1px dashed rgba(255,255,255,0.15)',
-                                        color: '#7a7196',
-                                    }}
-                                >
-                                    <div style={{ letterSpacing: 1.5 }}>
-                                        INVENTORY
-                                    </div>
-                                    {inventory.length === 0 ? (
-                                        <div style={{ color: '#5c5480' }}>
-                                            CARGO EMPTY
-                                        </div>
-                                    ) : (
-                                        inventory.map((item) => (
-                                            <div key={item.name}>
-                                                <span
-                                                    style={{ color: '#8ef7b0' }}
-                                                >
-                                                    {item.quantity}x
-                                                </span>{' '}
-                                                <span
-                                                    style={{ color: '#e8e6ff' }}
-                                                >
-                                                    {item.name}
-                                                </span>
-                                                {item.notes && (
-                                                    <div
-                                                        style={{
-                                                            color: '#5c5480',
-                                                            fontSize: 14,
-                                                        }}
-                                                    >
-                                                        {item.notes}
-                                                    </div>
-                                                )}
-                                            </div>
-                                        ))
-                                    )}
-                                </div>
-                            </div>
-
-                            <div
-                                className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-[10px]"
-                                style={{
-                                    background: 'rgba(5,3,10,0.55)',
-                                    border: '1px solid rgba(255,255,255,0.1)',
-                                }}
-                            >
-                                <div
-                                    ref={logRef}
-                                    className="flex flex-1 flex-col gap-2.5 overflow-y-auto px-[18px] py-4 text-[21px] leading-[1.4]"
-                                >
-                                    {messages.map((m, i) => (
-                                        <div
-                                            key={i}
-                                            className="flex items-baseline gap-2"
-                                        >
-                                            <span
-                                                className="shrink-0"
-                                                style={{
-                                                    color: '#5c5480',
-                                                    fontSize: 16,
-                                                }}
-                                            >
-                                                [{m.time}]
-                                            </span>
-                                            <span
-                                                className="shrink-0 font-bold"
-                                                style={{
-                                                    color: m.color,
-                                                    textShadow: `0 0 6px ${m.glow}`,
-                                                }}
-                                            >
-                                                {m.tag}&gt;
-                                            </span>
-                                            <span
-                                                className="whitespace-pre-wrap"
-                                                style={{
-                                                    color: m.isError
-                                                        ? '#ff8f8f'
-                                                        : '#e8e6ff',
-                                                    fontStyle: m.isError
-                                                        ? 'italic'
-                                                        : 'normal',
-                                                }}
-                                            >
-                                                {m.text}
-                                            </span>
-                                        </div>
-                                    ))}
-                                    {aiTyping && (
-                                        <div className="flex items-baseline gap-2">
-                                            <span
-                                                style={{
-                                                    color: '#5c5480',
-                                                    fontSize: 16,
-                                                }}
-                                            >
-                                                [···]
-                                            </span>
-                                            <span
-                                                className="font-bold"
-                                                style={{
-                                                    color: 'var(--accent)',
-                                                }}
-                                            >
-                                                {aiName}&gt;
-                                            </span>
-                                            <span style={{ color: '#a598c7' }}>
-                                                typing
-                                                <span
-                                                    style={{
-                                                        animation:
-                                                            'ship-ai-blink 1s infinite',
-                                                    }}
-                                                >
-                                                    _
-                                                </span>
-                                            </span>
-                                        </div>
-                                    )}
-                                </div>
-
-                                <form
-                                    onSubmit={handleSubmit}
-                                    className="flex items-center gap-2.5 px-4 py-3"
-                                    style={{
-                                        borderTop:
-                                            '1px solid rgba(255,255,255,0.12)',
-                                        background: 'rgba(0,0,0,0.3)',
-                                    }}
-                                >
-                                    <span
-                                        className="shrink-0 font-bold"
-                                        style={{
-                                            color: 'var(--accent2)',
-                                            fontSize: 21,
-                                        }}
-                                    >
-                                        {pilotName}&gt;
-                                    </span>
-                                    <input
-                                        value={draft}
-                                        onChange={(e) =>
-                                            setDraft(e.target.value)
-                                        }
-                                        placeholder="transmit a message..."
-                                        className="flex-1 bg-transparent outline-none"
-                                        style={{
-                                            color: '#e8e6ff',
-                                            fontFamily: "'VT323', monospace",
-                                            fontSize: 21,
-                                            caretColor: 'var(--accent)',
-                                        }}
-                                    />
-                                    <button
-                                        type="submit"
-                                        className="ship-ai-console-send rounded-md px-4 py-1.5"
-                                        style={{
-                                            background: 'transparent',
-                                            border: '1px solid var(--accent)',
-                                            color: 'var(--accent)',
-                                            fontFamily: "'M PLUS Rounded 1c'",
-                                            fontWeight: 700,
-                                            fontSize: 15,
-                                            letterSpacing: 1,
-                                        }}
-                                    >
-                                        SEND
-                                    </button>
-                                </form>
-                            </div>
+                        <div
+                            aria-live="polite"
+                            className="mt-1 text-[15px] text-[#8ef7b0] sm:text-[16px]"
+                            style={{ opacity: speaking ? 1 : 0.55 }}
+                        >
+                            {speaking
+                                ? 'VOICE PLAYBACK ACTIVE'
+                                : aiTyping
+                                  ? 'PROCESSING TRANSMISSION'
+                                  : 'STANDING BY'}
                         </div>
                     </div>
-                </div>
+
+                    <div className="hidden w-full text-[16px] leading-[1.6] text-[#a79cbe] lg:block">
+                        <div>
+                            PILOT:{' '}
+                            <span className="text-[#e8e6ff]">{pilotName}</span>
+                        </div>
+                        <div>
+                            SECTOR:{' '}
+                            <span className="text-[#e8e6ff]">Vast-9 Drift</span>
+                        </div>
+                    </div>
+
+                    <section
+                        aria-label="Voice channel"
+                        className="hidden w-full border-t border-dashed border-white/15 pt-3 lg:block"
+                    >
+                        <button
+                            type="button"
+                            onClick={toggleVoice}
+                            disabled={!voiceAvailable}
+                            data-active={voiceEnabled}
+                            aria-pressed={voiceEnabled}
+                            className="ship-ai-action flex min-h-10 w-full items-center justify-center gap-2 rounded-md border border-[var(--accent)] px-3 text-[15px] tracking-[0.08em] text-[var(--accent)] transition-colors disabled:cursor-not-allowed disabled:border-[#554d68] disabled:text-[#766d91]"
+                        >
+                            {voiceEnabled ? (
+                                <Volume2
+                                    aria-hidden="true"
+                                    className="size-4"
+                                />
+                            ) : (
+                                <VolumeX
+                                    aria-hidden="true"
+                                    className="size-4"
+                                />
+                            )}
+                            {voiceEnabled ? 'VOICE ON' : 'VOICE OFF'}
+                        </button>
+                        <p
+                            aria-live="polite"
+                            className="mt-2 text-center text-[14px] leading-tight text-[#988daa]"
+                        >
+                            {voiceStatus ??
+                                (voiceAvailable
+                                    ? 'ELEVENLABS CHANNEL READY'
+                                    : 'ADD ELEVENLABS CREDENTIALS')}
+                        </p>
+                    </section>
+                </aside>
+
+                <section
+                    aria-label="Ship AI conversation"
+                    className="flex min-h-[460px] min-w-0 flex-1 flex-col overflow-hidden rounded-[10px] lg:min-h-0"
+                    style={{
+                        background: 'rgba(5,3,10,0.55)',
+                        border: '1px solid rgba(255,255,255,0.1)',
+                    }}
+                >
+                    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-white/10 px-4 py-2 lg:hidden">
+                        <span className="text-[16px] tracking-[0.08em] text-[#a79cbe]">
+                            ELEVENLABS VOICE
+                        </span>
+                        <button
+                            type="button"
+                            onClick={toggleVoice}
+                            disabled={!voiceAvailable}
+                            data-active={voiceEnabled}
+                            aria-pressed={voiceEnabled}
+                            className="ship-ai-action inline-flex min-h-10 items-center gap-2 rounded-md border border-[var(--accent)] px-3 text-[15px] text-[var(--accent)] disabled:cursor-not-allowed disabled:border-[#554d68] disabled:text-[#766d91]"
+                        >
+                            {voiceEnabled ? (
+                                <Volume2
+                                    aria-hidden="true"
+                                    className="size-4"
+                                />
+                            ) : (
+                                <VolumeX
+                                    aria-hidden="true"
+                                    className="size-4"
+                                />
+                            )}
+                            {voiceAvailable
+                                ? voiceLoading
+                                    ? 'LOADING…'
+                                    : speaking
+                                      ? 'PLAYING'
+                                      : voiceEnabled
+                                        ? 'ON'
+                                        : 'OFF'
+                                : 'NOT CONFIGURED'}
+                        </button>
+                        {voiceStatus && (
+                            <span
+                                aria-live="polite"
+                                className="w-full text-right text-[14px] leading-tight text-[#a79cbe]"
+                            >
+                                {voiceStatus}
+                            </span>
+                        )}
+                    </div>
+
+                    <div
+                        ref={logRef}
+                        className="flex flex-1 flex-col gap-3 overflow-y-auto px-4 py-4 text-[19px] leading-[1.4] sm:px-[18px] sm:text-[21px]"
+                    >
+                        {messages.map((message, index) => (
+                            <div
+                                key={`${message.time}-${index}`}
+                                className="group flex flex-wrap items-baseline gap-x-2"
+                            >
+                                <span className="shrink-0 text-[15px] text-[#83799c] sm:text-[16px]">
+                                    [{message.time}]
+                                </span>
+                                <span
+                                    className="shrink-0 font-bold"
+                                    style={{
+                                        color: message.color,
+                                        textShadow: `0 0 6px ${message.glow}`,
+                                    }}
+                                >
+                                    {message.tag}&gt;
+                                </span>
+                                <span
+                                    className="w-full flex-none pt-1 whitespace-pre-wrap sm:w-auto sm:min-w-0 sm:flex-1 sm:pt-0"
+                                    style={{
+                                        color: message.isError
+                                            ? '#ff8f8f'
+                                            : '#e8e6ff',
+                                        fontStyle: message.isError
+                                            ? 'italic'
+                                            : 'normal',
+                                    }}
+                                >
+                                    {message.text}
+                                </span>
+                                {message.role === 'assistant' &&
+                                    !message.isError &&
+                                    voiceAvailable && (
+                                        <button
+                                            type="button"
+                                            onClick={() =>
+                                                void speak(message.text)
+                                            }
+                                            disabled={voiceLoading}
+                                            title={`Replay ${aiName} voice`}
+                                            aria-label={`Replay ${aiName} voice`}
+                                            className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-[#a79cbe] transition-colors hover:bg-white/10 hover:text-[var(--accent)] disabled:opacity-40"
+                                        >
+                                            {voiceLoading ? (
+                                                <LoaderCircle
+                                                    aria-hidden="true"
+                                                    className="size-4 animate-spin"
+                                                />
+                                            ) : (
+                                                <RotateCcw
+                                                    aria-hidden="true"
+                                                    className="size-4"
+                                                />
+                                            )}
+                                        </button>
+                                    )}
+                            </div>
+                        ))}
+                        {aiTyping && (
+                            <div className="flex items-baseline gap-2">
+                                <span className="text-[16px] text-[#83799c]">
+                                    [···]
+                                </span>
+                                <span className="font-bold text-[var(--accent)]">
+                                    {aiName}&gt;
+                                </span>
+                                <span className="text-[#b1a6cf]">
+                                    typing
+                                    <span
+                                        style={{
+                                            animation:
+                                                'ship-ai-blink 1s infinite',
+                                        }}
+                                    >
+                                        _
+                                    </span>
+                                </span>
+                            </div>
+                        )}
+                    </div>
+
+                    <form
+                        onSubmit={handleSubmit}
+                        className="flex flex-wrap items-center gap-2.5 border-t border-white/10 bg-black/30 px-4 py-3"
+                    >
+                        <label
+                            htmlFor="ship-ai-message"
+                            className="shrink-0 text-[19px] font-bold text-[var(--accent2)] sm:text-[21px]"
+                        >
+                            {pilotName}&gt;
+                        </label>
+                        <input
+                            id="ship-ai-message"
+                            value={draft}
+                            onChange={(event) => setDraft(event.target.value)}
+                            disabled={aiTyping}
+                            autoComplete="off"
+                            placeholder="transmit a message..."
+                            className="min-w-[12rem] flex-1 bg-transparent text-[19px] text-[#e8e6ff] outline-none disabled:opacity-60 sm:text-[21px]"
+                            style={{
+                                fontFamily: "'VT323', monospace",
+                                caretColor: 'var(--accent)',
+                            }}
+                        />
+                        <button
+                            type="submit"
+                            disabled={aiTyping || draft.trim() === ''}
+                            className="ship-ai-action min-h-10 rounded-md border border-[var(--accent)] px-4 py-1.5 text-[15px] tracking-[0.08em] text-[var(--accent)] transition-colors disabled:cursor-not-allowed disabled:border-[#554d68] disabled:text-[#766d91]"
+                            style={{
+                                fontFamily: "'M PLUS Rounded 1c'",
+                                fontWeight: 700,
+                            }}
+                        >
+                            {aiTyping ? 'SENDING…' : 'SEND'}
+                        </button>
+                    </form>
+                </section>
             </div>
-        </>
+        </TerminalShell>
     );
 }

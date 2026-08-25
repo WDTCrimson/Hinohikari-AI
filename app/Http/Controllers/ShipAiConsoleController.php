@@ -3,11 +3,13 @@
 namespace App\Http\Controllers;
 
 use App\Http\Requests\ShipAiConsole\ChatRequest;
+use App\Http\Requests\ShipAiConsole\VoiceRequest;
 use App\Models\PilotProfile;
 use App\Models\ShipAiInventoryItem;
 use App\Models\ShipAiMemory;
 use App\Models\ShipAiMessage;
 use App\Models\User;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Http;
 use Inertia\Inertia;
@@ -66,6 +68,21 @@ class ShipAiConsoleController extends Controller
                     'content' => $message->content,
                     'time' => $message->created_at?->format('H:i:s'),
                 ]),
+            'voiceAvailable' => filled(config('services.elevenlabs.key'))
+                && filled(config('services.elevenlabs.voice_id')),
+        ]);
+    }
+
+    public function inventory(): Response
+    {
+        /** @var User $user */
+        $user = Auth::user();
+        $profile = $user->pilotProfile;
+
+        return Inertia::render('ship-ai-inventory', [
+            'shipName' => self::SHIP_NAME,
+            'aiName' => self::AI_NAME,
+            'pilotName' => $profile->callsign ?? $user->name,
             'inventory' => $this->inventoryPayload($user),
         ]);
     }
@@ -165,6 +182,42 @@ class ShipAiConsoleController extends Controller
             'Content-Type' => 'text/event-stream',
             'Cache-Control' => 'no-cache',
             'X-Accel-Buffering' => 'no',
+        ]);
+    }
+
+    public function voice(VoiceRequest $request): \Illuminate\Http\Response|JsonResponse
+    {
+        $apiKey = config('services.elevenlabs.key');
+        $voiceId = config('services.elevenlabs.voice_id');
+
+        if (! is_string($apiKey) || $apiKey === '' || ! is_string($voiceId) || $voiceId === '') {
+            return response()->json([
+                'message' => 'Voice channel is not configured. Add an ElevenLabs API key and voice ID.',
+            ], 503);
+        }
+
+        $baseUrl = rtrim((string) config('services.elevenlabs.base_url'), '/');
+        $outputFormat = (string) config('services.elevenlabs.output_format');
+        $response = Http::withHeaders([
+            'xi-api-key' => $apiKey,
+            'Accept' => 'audio/mpeg',
+        ])->timeout(45)->post(
+            $baseUrl.'/text-to-speech/'.rawurlencode($voiceId).'?output_format='.rawurlencode($outputFormat),
+            [
+                'text' => $request->validated('text'),
+                'model_id' => config('services.elevenlabs.model'),
+            ],
+        );
+
+        if (! $response->successful()) {
+            return response()->json([
+                'message' => "Voice synthesis failed ({$response->status()}). Try again in a moment.",
+            ], 502);
+        }
+
+        return response($response->body(), 200, [
+            'Content-Type' => $response->header('Content-Type') ?: 'audio/mpeg',
+            'Cache-Control' => 'private, no-store',
         ]);
     }
 
